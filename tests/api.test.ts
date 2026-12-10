@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import { createBeaconLabServer } from "../src/server.js";
+
+async function startTestServer() {
+  let current = new Date("2026-12-11T00:00:00.000Z");
+  const { server, db } = createBeaconLabServer({
+    dbPath: ":memory:",
+    now: () => current,
+    rateLimitPerMinute: 1_000,
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    advanceMinutes(minutes: number) {
+      current = new Date(current.getTime() + minutes * 60_000);
+    },
+    async close() {
+      server.close();
+      await once(server, "close");
+      db.close();
+    },
+  };
+}
+
+async function jsonRequest(
+  baseUrl: string,
+  path: string,
+  options: RequestInit = {},
+): Promise<{ status: number; body: any }> {
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test("privacy flow: register, update, coarse share, expiry, and revocation", async () => {
+  const app = await startTestServer();
+  try {
+    const health = await jsonRequest(app.baseUrl, "/health");
+    assert.equal(health.status, 200);
+    assert.equal(health.body.status, "ok");
+
+    const registered = await jsonRequest(app.baseUrl, "/api/devices", {
+      method: "POST",
+      body: JSON.stringify({ ownerId: "ashutosh", name: "Travel phone" }),
+    });
+    assert.equal(registered.status, 201);
+    assert.equal(typeof registered.body.apiKey, "string");
+    const deviceId = registered.body.id as string;
+    const ownerHeaders = { "x-api-key": registered.body.apiKey as string };
+
+    const deniedUpdate = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location`, {
+      method: "POST",
+      headers: { "x-api-key": "wrong" },
+      body: JSON.stringify({ latitude: 12.971598, longitude: 77.594566 }),
+    });
+    assert.equal(deniedUpdate.status, 401);
+
+    const update = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        latitude: 12.971598,
+        longitude: 77.594566,
+        accuracyMeters: 8,
+        recordedAt: "2026-12-11T00:00:00.000Z",
+      }),
+    });
+    assert.equal(update.status, 202);
+
+    const stale = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        latitude: 12.98,
+        longitude: 77.6,
+        recordedAt: "2026-12-10T23:59:59.000Z",
+      }),
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error, "stale_location");
+
+    const unshared = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${deviceId}/location?viewerId=family`,
+    );
+    assert.equal(unshared.status, 403);
+
+    const share = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/shares`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ viewerId: "family", precision: "coarse", expiresInMinutes: 30 }),
+    });
+    assert.equal(share.status, 201);
+
+    const shared = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${deviceId}/location?viewerId=family`,
+    );
+    assert.equal(shared.status, 200);
+    assert.equal(shared.body.latitude, 12.97);
+    assert.equal(shared.body.longitude, 77.59);
+    assert.equal(shared.body.precisionApplied, "coarse");
+
+    const ownerView = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location`, {
+      headers: ownerHeaders,
+    });
+    assert.equal(ownerView.body.latitude, 12.971598);
+    assert.equal(ownerView.body.precisionApplied, "exact");
+
+    app.advanceMinutes(31);
+    const expired = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${deviceId}/location?viewerId=family`,
+    );
+    assert.equal(expired.status, 403);
+
+    const secondShare = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/shares`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ viewerId: "friend", precision: "exact", expiresInMinutes: 60 }),
+    });
+    const revoked = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${deviceId}/shares/${secondShare.body.id}`,
+      { method: "DELETE", headers: ownerHeaders },
+    );
+    assert.equal(revoked.status, 200);
+    const afterRevoke = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${deviceId}/location?viewerId=friend`,
+    );
+    assert.equal(afterRevoke.status, 403);
+  } finally {
+    await app.close();
+  }
+});
+
+test("validation and not-found contracts stay stable", async () => {
+  const app = await startTestServer();
+  try {
+    const missing = await jsonRequest(app.baseUrl, "/api/devices/not-real/location");
+    assert.equal(missing.status, 404);
+    assert.deepEqual(missing.body, { error: "device_not_found" });
+
+    const invalidDevice = await jsonRequest(app.baseUrl, "/api/devices", {
+      method: "POST",
+      body: JSON.stringify({ ownerId: "", name: "" }),
+    });
+    assert.equal(invalidDevice.status, 400);
+
+    const registered = await jsonRequest(app.baseUrl, "/api/devices", {
+      method: "POST",
+      body: JSON.stringify({ ownerId: "owner", name: "Phone" }),
+    });
+    const invalidLocation = await jsonRequest(
+      app.baseUrl,
+      `/api/devices/${registered.body.id}/location`,
+      {
+        method: "POST",
+        headers: { "x-api-key": registered.body.apiKey },
+        body: JSON.stringify({ latitude: 100, longitude: 77 }),
+      },
+    );
+    assert.equal(invalidLocation.status, 400);
+    assert.match(invalidLocation.body.error, /latitude/);
+  } finally {
+    await app.close();
+  }
+});

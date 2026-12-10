@@ -1,0 +1,18 @@
+services:
+  beaconlab:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DB_PATH: /data/beaconlab.db
+    volumes:
+      - beaconlab-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  beaconlab-data:

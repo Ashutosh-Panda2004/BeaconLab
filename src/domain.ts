@@ -1,0 +1,98 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+
+export type Precision = "exact" | "coarse";
+
+export interface LocationInput {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  recordedAt: string;
+}
+
+export function hashApiKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex");
+}
+
+export function apiKeyMatches(apiKey: string, expectedHash: string): boolean {
+  const actual = Buffer.from(hashApiKey(apiKey), "hex");
+  const expected = Buffer.from(expectedHash, "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/** Round to roughly 1.1 km at the equator for coarse sharing. */
+export function coarseCoordinate(value: number): number {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function applyPrecision(
+  latitude: number,
+  longitude: number,
+  precision: Precision,
+): { latitude: number; longitude: number } {
+  if (precision === "exact") {
+    return { latitude, longitude };
+  }
+  return {
+    latitude: coarseCoordinate(latitude),
+    longitude: coarseCoordinate(longitude),
+  };
+}
+
+export function parseLocationInput(
+  value: unknown,
+  now: Date,
+): { ok: true; value: LocationInput } | { ok: false; error: string } {
+  if (!value || typeof value !== "object") {
+    return { ok: false, error: "JSON object body is required" };
+  }
+
+  const body = value as Record<string, unknown>;
+  const latitude = body.latitude;
+  const longitude = body.longitude;
+  const accuracyMeters = body.accuracyMeters ?? 10;
+  const recordedAt = body.recordedAt ?? now.toISOString();
+
+  if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    return { ok: false, error: "latitude must be a number between -90 and 90" };
+  }
+  if (typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    return { ok: false, error: "longitude must be a number between -180 and 180" };
+  }
+  if (
+    typeof accuracyMeters !== "number" ||
+    !Number.isFinite(accuracyMeters) ||
+    accuracyMeters < 0 ||
+    accuracyMeters > 100_000
+  ) {
+    return { ok: false, error: "accuracyMeters must be between 0 and 100000" };
+  }
+  if (typeof recordedAt !== "string") {
+    return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
+  }
+
+  const recorded = new Date(recordedAt);
+  if (Number.isNaN(recorded.getTime())) {
+    return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
+  }
+  if (recorded.getTime() > now.getTime() + 5 * 60_000) {
+    return { ok: false, error: "recordedAt cannot be more than five minutes in the future" };
+  }
+  if (recorded.getTime() < now.getTime() - 24 * 60 * 60_000) {
+    return { ok: false, error: "recordedAt cannot be older than 24 hours" };
+  }
+
+  return {
+    ok: true,
+    value: {
+      latitude,
+      longitude,
+      accuracyMeters,
+      recordedAt: recorded.toISOString(),
+    },
+  };
+}
+
+export function isShareActive(expiresAt: string, revokedAt: string | null, now: Date): boolean {
+  return revokedAt === null && new Date(expiresAt).getTime() > now.getTime();
+}

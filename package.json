@@ -1,0 +1,26 @@
+{
+    "description": "Privacy-first location sharing service with API, web, load, and CI test automation",
+    "devDependencies": {
+        "@playwright/test": "^1.57.0",
+        "@types/node": "^24.0.0",
+        "typescript": "^5.9.0"
+    },
+    "engines": {
+        "node": ">=22"
+    },
+    "name": "beaconlab",
+    "private": true,
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "check": "npm run build && npm test",
+        "dev": "npm run build && npm start",
+        "load:smoke": "node scripts/load-smoke.mjs",
+        "start": "node dist/src/server.js",
+        "test": "npm run build && node --test dist/tests/unit.test.js dist/tests/api.test.js",
+        "test:all": "npm test && npm run test:e2e",
+        "test:api": "npm run build && node --test dist/tests/api.test.js",
+        "test:e2e": "npm run build && playwright test"
+    },
+    "type": "module",
+    "version": "1.0.0"
+}

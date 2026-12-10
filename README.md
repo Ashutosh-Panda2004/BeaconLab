@@ -1,0 +1,121 @@
+# BeaconLab
+
+BeaconLab is a privacy-first location sharing service and test automation platform. A device owner can publish location updates and grant another person time-limited access at exact or coarse precision. Shares expire automatically and can be revoked immediately.
+
+The project is intentionally small enough to understand end to end, while exercising the parts that matter in production web and server testing: API contracts, authorization, privacy rules, SQL persistence, browser automation, failure diagnostics, load checks, containers, Kubernetes manifests, and CI pipelines.
+
+## What it proves
+
+- TypeScript service design with strict types and no runtime framework dependency.
+- REST API testing for authentication, authorization, validation, stale writes, expiry, and revocation.
+- SQLite schema design with foreign keys, indexes, audit events, and transactional upserts.
+- Playwright browser tests using accessible roles and labels, with trace, screenshot, and video capture on failure.
+- Deterministic tests through injected clocks and in-memory databases.
+- Load smoke checks with p50, p95, and max latency reporting.
+- GitHub Actions and Jenkins pipelines for unit, API, browser, and container checks.
+- Docker and Kubernetes deployment definitions with health probes, resource limits, and non-root execution.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Owner[Device owner] -->|API key| API[TypeScript HTTP service]
+    Viewer[Viewer] -->|Time-limited share| API
+    Browser[Web UI] --> API
+    API --> Auth[Hashed API keys]
+    API --> Privacy[Precision and expiry rules]
+    API --> DB[(SQLite)]
+    API --> Audit[Audit events]
+    Tests[Unit, API, Playwright, load tests] --> API
+    CI[GitHub Actions and Jenkins] --> Tests
+```
+
+## Privacy model
+
+1. Device API keys are shown once and stored only as SHA-256 hashes.
+2. Location reads require either the owner key or an active share.
+3. Coarse shares round coordinates to two decimal places, roughly 1.1 km at the equator.
+4. Shares have explicit expiry times and can be revoked.
+5. Stale location writes are rejected so an old update cannot overwrite a newer one.
+6. Registration, updates, reads, denied reads, share creation, and revocation are audited.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness check |
+| `GET` | `/ready` | Readiness check including database access |
+| `GET` | `/metrics` | Request, error, update, and read counters |
+| `POST` | `/api/devices` | Register a device and receive its API key |
+| `POST` | `/api/devices/:id/location` | Publish a location with `x-api-key` |
+| `GET` | `/api/devices/:id/location` | Read as owner or with `?viewerId=` and an active share |
+| `POST` | `/api/devices/:id/shares` | Create an exact or coarse expiring share |
+| `DELETE` | `/api/devices/:id/shares/:shareId` | Revoke a share |
+
+Example:
+
+```bash
+curl -s -X POST http://127.0.0.1:3000/api/devices \
+  -H 'content-type: application/json' \
+  -d '{"ownerId":"ashutosh","name":"Travel phone"}'
+```
+
+## Run locally
+
+Requirements: Node.js 22 or newer.
+
+```bash
+npm ci
+npm run build
+npm start
+```
+
+Open `http://127.0.0.1:3000`.
+
+## Test
+
+```bash
+# Unit and API integration tests
+npm test
+
+# Browser tests
+npx playwright install chromium
+npm run test:e2e
+
+# Full suite
+npm run test:all
+
+# Load smoke check against a running server
+BASE_URL=http://127.0.0.1:3000 npm run load:smoke
+```
+
+The API tests inject a controllable clock, so expiry behavior is verified without sleeping or depending on wall-clock timing. Each test server uses an in-memory SQLite database and an ephemeral port.
+
+## Containers and Kubernetes
+
+```bash
+docker build -t beaconlab:local .
+docker compose up --build
+kubectl apply -f k8s/beaconlab.yaml
+```
+
+The Kubernetes manifest is a deployment starting point. A production version should replace SQLite and `emptyDir` with a replicated database and durable storage, terminate TLS at the ingress, and manage secrets through the platform secret store.
+
+## Test strategy
+
+See [docs/test-strategy.md](docs/test-strategy.md) for the risk model, test layers, flake controls, and AI-assisted test authoring guardrails.
+
+## Project layout
+
+```text
+src/          Service and domain rules
+tests/        Unit and API integration tests
+e2e/          Playwright browser tests
+scripts/      Load smoke tooling
+k8s/          Kubernetes deployment and service
+docs/         Test strategy and design notes
+```
+
+## License
+
+MIT

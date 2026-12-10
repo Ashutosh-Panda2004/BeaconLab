@@ -1,0 +1,473 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import {
+  apiKeyMatches,
+  applyPrecision,
+  hashApiKey,
+  isShareActive,
+  parseLocationInput,
+  type Precision,
+} from "./domain.js";
+
+export interface BeaconLabOptions {
+  dbPath?: string;
+  now?: () => Date;
+  rateLimitPerMinute?: number;
+}
+
+interface DeviceRow {
+  id: string;
+  owner_id: string;
+  name: string;
+  api_key_hash: string;
+  created_at: string;
+}
+
+interface LocationRow {
+  device_id: string;
+  latitude: number;
+  longitude: number;
+  accuracy_meters: number;
+  recorded_at: string;
+}
+
+interface ShareRow {
+  id: string;
+  device_id: string;
+  viewer_id: string;
+  precision: Precision;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  response.end(payload);
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new Error("request body too large");
+    }
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) {
+    return {};
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+}
+
+function requiredString(body: Record<string, unknown>, field: string): string | null {
+  const value = body[field];
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 120
+    ? value.trim()
+    : null;
+}
+
+export function createBeaconLabServer(options: BeaconLabOptions = {}): {
+  server: Server;
+  db: DatabaseSync;
+} {
+  const now = options.now ?? (() => new Date());
+  const db = new DatabaseSync(options.dbPath ?? process.env.DB_PATH ?? "./beaconlab.db");
+  const rateLimit = options.rateLimitPerMinute ?? 300;
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const metrics = { requests: 0, errors: 0, locationUpdates: 0, locationReads: 0 };
+
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS devices (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      api_key_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS locations (
+      device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      accuracy_meters REAL NOT NULL,
+      recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shares (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      viewer_id TEXT NOT NULL,
+      precision TEXT NOT NULL CHECK (precision IN ('exact', 'coarse')),
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_shares_device_viewer
+      ON shares(device_id, viewer_id, expires_at);
+    CREATE TABLE IF NOT EXISTS audit_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT,
+      event_type TEXT NOT NULL,
+      actor_id TEXT,
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  const audit = (deviceId: string | null, eventType: string, actorId: string | null): void => {
+    db.prepare(
+      "INSERT INTO audit_events(device_id, event_type, actor_id, created_at) VALUES (?, ?, ?, ?)",
+    ).run(deviceId, eventType, actorId, now().toISOString());
+  };
+
+  const getDevice = (id: string): DeviceRow | undefined =>
+    db.prepare("SELECT * FROM devices WHERE id = ?").get(id) as DeviceRow | undefined;
+
+  const isOwner = (request: IncomingMessage, device: DeviceRow): boolean => {
+    const apiKey = request.headers["x-api-key"];
+    return typeof apiKey === "string" && apiKeyMatches(apiKey, device.api_key_hash);
+  };
+
+  const server = createServer(async (request, response) => {
+    metrics.requests += 1;
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const method = request.method ?? "GET";
+
+    const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${url.pathname}`;
+    const currentTime = now().getTime();
+    const bucket = buckets.get(bucketKey);
+    if (!bucket || bucket.resetAt <= currentTime) {
+      buckets.set(bucketKey, { count: 1, resetAt: currentTime + 60_000 });
+    } else {
+      bucket.count += 1;
+      if (bucket.count > rateLimit) {
+        metrics.errors += 1;
+        sendJson(response, 429, { error: "rate_limited" });
+        return;
+      }
+    }
+
+    try {
+      if (method === "GET" && url.pathname === "/") {
+        response.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+          "x-content-type-options": "nosniff",
+        });
+        response.end(webUi);
+        return;
+      }
+
+      if (method === "GET" && url.pathname === "/health") {
+        sendJson(response, 200, { status: "ok", service: "beaconlab" });
+        return;
+      }
+
+      if (method === "GET" && url.pathname === "/ready") {
+        db.prepare("SELECT 1").get();
+        sendJson(response, 200, { status: "ready", database: "sqlite" });
+        return;
+      }
+
+      if (method === "GET" && url.pathname === "/metrics") {
+        sendJson(response, 200, metrics);
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/api/devices") {
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const ownerId = requiredString(body, "ownerId");
+        const name = requiredString(body, "name");
+        if (!ownerId || !name) {
+          sendJson(response, 400, { error: "ownerId and name are required" });
+          return;
+        }
+        const id = randomUUID();
+        const apiKey = randomBytes(24).toString("base64url");
+        const createdAt = now().toISOString();
+        db.prepare(
+          "INSERT INTO devices(id, owner_id, name, api_key_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(id, ownerId, name, hashApiKey(apiKey), createdAt);
+        audit(id, "device_registered", ownerId);
+        sendJson(response, 201, { id, ownerId, name, apiKey, createdAt });
+        return;
+      }
+
+      const locationMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/location$/);
+      if (locationMatch && method === "POST") {
+        const device = getDevice(decodeURIComponent(locationMatch[1]));
+        if (!device) {
+          sendJson(response, 404, { error: "device_not_found" });
+          return;
+        }
+        if (!isOwner(request, device)) {
+          audit(device.id, "location_update_denied", null);
+          sendJson(response, 401, { error: "invalid_api_key" });
+          return;
+        }
+        const parsed = parseLocationInput(await readJson(request), now());
+        if (!parsed.ok) {
+          sendJson(response, 400, { error: parsed.error });
+          return;
+        }
+        const existing = db
+          .prepare("SELECT recorded_at FROM locations WHERE device_id = ?")
+          .get(device.id) as { recorded_at: string } | undefined;
+        if (existing && existing.recorded_at >= parsed.value.recordedAt) {
+          sendJson(response, 409, { error: "stale_location" });
+          return;
+        }
+        db.prepare(
+          `INSERT INTO locations(device_id, latitude, longitude, accuracy_meters, recorded_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(device_id) DO UPDATE SET
+             latitude = excluded.latitude,
+             longitude = excluded.longitude,
+             accuracy_meters = excluded.accuracy_meters,
+             recorded_at = excluded.recorded_at`,
+        ).run(
+          device.id,
+          parsed.value.latitude,
+          parsed.value.longitude,
+          parsed.value.accuracyMeters,
+          parsed.value.recordedAt,
+        );
+        metrics.locationUpdates += 1;
+        audit(device.id, "location_updated", device.owner_id);
+        sendJson(response, 202, { accepted: true, recordedAt: parsed.value.recordedAt });
+        return;
+      }
+
+      if (locationMatch && method === "GET") {
+        const device = getDevice(decodeURIComponent(locationMatch[1]));
+        if (!device) {
+          sendJson(response, 404, { error: "device_not_found" });
+          return;
+        }
+        let precision: Precision | null = isOwner(request, device) ? "exact" : null;
+        const viewerId = url.searchParams.get("viewerId");
+        if (!precision && viewerId) {
+          const shares = db
+            .prepare(
+              "SELECT * FROM shares WHERE device_id = ? AND viewer_id = ? ORDER BY created_at DESC",
+            )
+            .all(device.id, viewerId) as unknown as ShareRow[];
+          const active = shares.find((share) =>
+            isShareActive(share.expires_at, share.revoked_at, now()),
+          );
+          precision = active?.precision ?? null;
+        }
+        if (!precision) {
+          audit(device.id, "location_read_denied", viewerId);
+          sendJson(response, 403, { error: "location_not_shared" });
+          return;
+        }
+        const location = db
+          .prepare("SELECT * FROM locations WHERE device_id = ?")
+          .get(device.id) as LocationRow | undefined;
+        if (!location) {
+          sendJson(response, 404, { error: "location_not_available" });
+          return;
+        }
+        const coordinates = applyPrecision(location.latitude, location.longitude, precision);
+        metrics.locationReads += 1;
+        audit(device.id, "location_read", viewerId ?? device.owner_id);
+        sendJson(response, 200, {
+          deviceId: device.id,
+          ...coordinates,
+          accuracyMeters: location.accuracy_meters,
+          recordedAt: location.recorded_at,
+          precisionApplied: precision,
+        });
+        return;
+      }
+
+      const sharesMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/shares$/);
+      if (sharesMatch && method === "POST") {
+        const device = getDevice(decodeURIComponent(sharesMatch[1]));
+        if (!device) {
+          sendJson(response, 404, { error: "device_not_found" });
+          return;
+        }
+        if (!isOwner(request, device)) {
+          sendJson(response, 401, { error: "invalid_api_key" });
+          return;
+        }
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const viewerId = requiredString(body, "viewerId");
+        const precision = body.precision ?? "coarse";
+        const expiresInMinutes = body.expiresInMinutes ?? 60;
+        if (!viewerId) {
+          sendJson(response, 400, { error: "viewerId is required" });
+          return;
+        }
+        if (precision !== "exact" && precision !== "coarse") {
+          sendJson(response, 400, { error: "precision must be exact or coarse" });
+          return;
+        }
+        if (
+          typeof expiresInMinutes !== "number" ||
+          !Number.isInteger(expiresInMinutes) ||
+          expiresInMinutes < 1 ||
+          expiresInMinutes > 10_080
+        ) {
+          sendJson(response, 400, { error: "expiresInMinutes must be between 1 and 10080" });
+          return;
+        }
+        const id = randomUUID();
+        const createdAt = now();
+        const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
+        db.prepare(
+          `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+        ).run(id, device.id, viewerId, precision, expiresAt.toISOString(), createdAt.toISOString());
+        audit(device.id, "share_created", device.owner_id);
+        sendJson(response, 201, {
+          id,
+          deviceId: device.id,
+          viewerId,
+          precision,
+          expiresAt: expiresAt.toISOString(),
+        });
+        return;
+      }
+
+      const revokeMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/shares\/([^/]+)$/);
+      if (revokeMatch && method === "DELETE") {
+        const device = getDevice(decodeURIComponent(revokeMatch[1]));
+        if (!device) {
+          sendJson(response, 404, { error: "device_not_found" });
+          return;
+        }
+        if (!isOwner(request, device)) {
+          sendJson(response, 401, { error: "invalid_api_key" });
+          return;
+        }
+        const result = db
+          .prepare(
+            "UPDATE shares SET revoked_at = ? WHERE id = ? AND device_id = ? AND revoked_at IS NULL",
+          )
+          .run(now().toISOString(), decodeURIComponent(revokeMatch[2]), device.id);
+        if (result.changes === 0) {
+          sendJson(response, 404, { error: "share_not_found" });
+          return;
+        }
+        audit(device.id, "share_revoked", device.owner_id);
+        sendJson(response, 200, { revoked: true });
+        return;
+      }
+
+      sendJson(response, 404, { error: "not_found" });
+    } catch (error) {
+      metrics.errors += 1;
+      const message = error instanceof Error ? error.message : "internal_error";
+      const status = message === "request body too large" ? 413 : 400;
+      sendJson(response, status, { error: status === 413 ? message : "invalid_request" });
+    }
+  });
+
+  return { server, db };
+}
+
+const webUi = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BeaconLab</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 760px; padding: 0 1rem; color: #17202a; }
+    section { border: 1px solid #d5dbdb; border-radius: 16px; padding: 1rem 1.25rem; margin: 1rem 0; }
+    label { display: block; font-weight: 650; margin: .75rem 0 .25rem; }
+    input, select, button { font: inherit; padding: .65rem .8rem; border-radius: 10px; }
+    input, select { width: min(100%, 420px); border: 1px solid #aab7b8; }
+    button { border: 0; background: #14532d; color: white; cursor: pointer; margin-top: 1rem; }
+    pre { background: #f4f6f7; padding: 1rem; border-radius: 12px; overflow: auto; min-height: 3rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>BeaconLab</h1>
+    <p>Privacy-first location sharing with expiring, precision-aware access.</p>
+
+    <section aria-labelledby="register-heading">
+      <h2 id="register-heading">Register a device</h2>
+      <label for="ownerId">Owner ID</label>
+      <input id="ownerId" value="ashutosh">
+      <label for="deviceName">Device name</label>
+      <input id="deviceName" value="Travel phone">
+      <br><button id="registerButton" type="button">Register device</button>
+    </section>
+
+    <section aria-labelledby="share-heading">
+      <h2 id="share-heading">Send and share location</h2>
+      <label for="latitude">Latitude</label>
+      <input id="latitude" type="number" step="any" value="12.971598">
+      <label for="longitude">Longitude</label>
+      <input id="longitude" type="number" step="any" value="77.594566">
+      <label for="viewerId">Viewer ID</label>
+      <input id="viewerId" value="family">
+      <label for="precision">Sharing precision</label>
+      <select id="precision"><option value="coarse">Coarse</option><option value="exact">Exact</option></select>
+      <br><button id="shareButton" type="button">Send location and create share</button>
+      <button id="viewButton" type="button">View shared location</button>
+    </section>
+
+    <h2>Result</h2>
+    <pre id="result" role="status" aria-live="polite">Register a device to begin.</pre>
+  </main>
+  <script>
+    let device;
+    const result = document.querySelector('#result');
+    const show = (value) => { result.textContent = JSON.stringify(value, null, 2); };
+    async function call(path, options = {}) {
+      const response = await fetch(path, { headers: { 'content-type': 'application/json', ...(options.headers || {}) }, ...options });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || response.statusText);
+      return body;
+    }
+    document.querySelector('#registerButton').addEventListener('click', async () => {
+      try {
+        device = await call('/api/devices', { method: 'POST', body: JSON.stringify({ ownerId: ownerId.value, name: deviceName.value }) });
+        show({ deviceId: device.id, name: device.name, apiKeyStoredInMemory: true });
+      } catch (error) { show({ error: error.message }); }
+    });
+    document.querySelector('#shareButton').addEventListener('click', async () => {
+      try {
+        if (!device) throw new Error('Register a device first');
+        await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: Number(latitude.value), longitude: Number(longitude.value), accuracyMeters: 8 }) });
+        const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId: viewerId.value, precision: precision.value, expiresInMinutes: 60 }) });
+        show(share);
+      } catch (error) { show({ error: error.message }); }
+    });
+    document.querySelector('#viewButton').addEventListener('click', async () => {
+      try {
+        if (!device) throw new Error('Register a device first');
+        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(viewerId.value)));
+      } catch (error) { show({ error: error.message }); }
+    });
+  </script>
+</body>
+</html>`;
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? 3000);
+  const { server } = createBeaconLabServer();
+  server.listen(port, () => {
+    console.log(JSON.stringify({ service: "beaconlab", status: "listening", port }));
+  });
+}

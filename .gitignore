@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal
+playwright-report/
+test-results/
+coverage/
+.env
+.DS_Store

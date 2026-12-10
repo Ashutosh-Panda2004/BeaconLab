@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  apiKeyMatches,
+  applyPrecision,
+  coarseCoordinate,
+  hashApiKey,
+  isShareActive,
+  parseLocationInput,
+} from "../src/domain.js";
+
+const now = new Date("2026-12-11T00:00:00.000Z");
+
+test("coarse precision rounds coordinates and normalizes negative zero", () => {
+  assert.equal(coarseCoordinate(12.971598), 12.97);
+  assert.equal(coarseCoordinate(-0.001), 0);
+  assert.deepEqual(applyPrecision(12.971598, 77.594566, "coarse"), {
+    latitude: 12.97,
+    longitude: 77.59,
+  });
+  assert.deepEqual(applyPrecision(12.971598, 77.594566, "exact"), {
+    latitude: 12.971598,
+    longitude: 77.594566,
+  });
+});
+
+test("API keys are hashed and compared safely", () => {
+  const hash = hashApiKey("secret-key");
+  assert.notEqual(hash, "secret-key");
+  assert.equal(apiKeyMatches("secret-key", hash), true);
+  assert.equal(apiKeyMatches("wrong-key", hash), false);
+});
+
+test("location validation rejects impossible and stale coordinates", () => {
+  assert.equal(parseLocationInput({ latitude: 91, longitude: 77 }, now).ok, false);
+  assert.equal(parseLocationInput({ latitude: 12, longitude: 181 }, now).ok, false);
+  assert.equal(
+    parseLocationInput(
+      { latitude: 12, longitude: 77, recordedAt: "2026-12-09T00:00:00.000Z" },
+      now,
+    ).ok,
+    false,
+  );
+  assert.equal(
+    parseLocationInput(
+      { latitude: 12, longitude: 77, recordedAt: "2026-12-11T00:10:00.000Z" },
+      now,
+    ).ok,
+    false,
+  );
+});
+
+test("share activity respects expiry and revocation", () => {
+  assert.equal(isShareActive("2026-12-11T01:00:00.000Z", null, now), true);
+  assert.equal(isShareActive("2026-12-10T23:59:59.000Z", null, now), false);
+  assert.equal(
+    isShareActive("2026-12-11T01:00:00.000Z", "2026-12-10T23:00:00.000Z", now),
+    false,
+  );
+});
