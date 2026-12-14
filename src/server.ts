@@ -261,6 +261,20 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      const auditMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/audit$/);
+      if (auditMatch && method === "GET") {
+        const device = getDevice(decodeURIComponent(auditMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+        const limit = Number.isInteger(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+        const events = db.prepare(
+          "SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT ?",
+        ).all(device.id, limit);
+        sendJson(response, 200, { events });
+        return;
+      }
+
       const exportMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/export$/);
       if (exportMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(exportMatch[1]));
