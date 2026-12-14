@@ -9,6 +9,7 @@ import {
   coarseTimestamp,
   hashApiKey,
   isShareActive,
+  locationFreshness,
   parseLocationInput,
   type Precision,
 } from "./domain.js";
@@ -399,6 +400,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           recordedAt:
             precision === "coarse" ? coarseTimestamp(location.recorded_at) : location.recorded_at,
           precisionApplied: precision,
+          ...locationFreshness(location.recorded_at, now(), precision),
         });
         return;
       }

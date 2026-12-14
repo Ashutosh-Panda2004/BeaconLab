@@ -8,6 +8,7 @@ import {
   coarseTimestamp,
   hashApiKey,
   isShareActive,
+  locationFreshness,
   parseLocationInput,
 } from "../src/domain.js";
 
@@ -65,4 +66,10 @@ test("coarse metadata is bucketed", () => {
   assert.equal(coarseAccuracyMeters(8), 1000);
   assert.equal(coarseAccuracyMeters(1500), 2000);
   assert.equal(coarseTimestamp("2026-12-11T00:37:42.123Z"), "2026-12-11T00:00:00.000Z");
+});
+
+test("freshness reports age and staleness, bucketed when coarse", () => {
+  const later = new Date("2026-12-11T01:20:30.000Z");
+  assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "exact"), { ageSeconds: 1230, stale: true });
+  assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "coarse"), { ageSeconds: 0, stale: true });
 });
