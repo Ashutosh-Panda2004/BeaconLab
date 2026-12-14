@@ -88,3 +88,9 @@ test("gps simulator is deterministic and injects faults", () => {
   assert.equal(simulateFixes({ ...base, fault: "inaccurate" })[0].accuracyMeters, 5000);
   assert.ok(simulateFixes({ ...base, fault: "jump" })[2].latitude > 13);
 });
+
+test("location validation rejects unknown fields", () => {
+  const result = parseLocationInput({ latitude: 12, longitude: 77, altitude: 900 }, now);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /unknown field: altitude/);
+});
