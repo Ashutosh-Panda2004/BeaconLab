@@ -136,6 +136,16 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     );
     CREATE INDEX IF NOT EXISTS idx_shares_device_viewer
       ON shares(device_id, viewer_id, expires_at);
+    CREATE TABLE IF NOT EXISTS location_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      accuracy_meters REAL NOT NULL,
+      recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_location_history_device
+      ON location_history(device_id, recorded_at DESC);
     CREATE TABLE IF NOT EXISTS audit_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       device_id TEXT,
@@ -353,6 +363,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           parsed.value.accuracyMeters,
           parsed.value.recordedAt,
         );
+        db.prepare(
+          "INSERT INTO location_history(device_id, latitude, longitude, accuracy_meters, recorded_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(device.id, parsed.value.latitude, parsed.value.longitude, parsed.value.accuracyMeters, parsed.value.recordedAt);
         metrics.locationUpdates += 1;
         audit(device.id, "location_updated", device.owner_id);
         sendJson(response, 202, { accepted: true, recordedAt: parsed.value.recordedAt });
@@ -418,6 +431,20 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
         audit(device.id, "location_deleted", device.owner_id);
         sendJson(response, 200, { deleted: result.changes > 0 });
+        return;
+      }
+
+      const historyMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/location\/history$/);
+      if (historyMatch && method === "GET") {
+        const device = getDevice(decodeURIComponent(historyMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+        const limit = Number.isInteger(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 50;
+        const history = db.prepare(
+          "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC LIMIT ?",
+        ).all(device.id, limit);
+        sendJson(response, 200, { history });
         return;
       }
 

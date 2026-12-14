@@ -393,3 +393,17 @@ test("exact shares are capped at 24 hours, coarse are not", async () => {
     assert.equal(coarse.status, 201);
   } finally { await app.close(); }
 });
+
+test("owner can read location history newest first", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2, recordedAt: "2026-12-10T23:59:00.000Z" }) });
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 3, longitude: 4, recordedAt: "2026-12-11T00:00:00.000Z" }) });
+    const history = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location/history`, { headers: h });
+    assert.equal(history.body.history.length, 2);
+    assert.equal(history.body.history[0].latitude, 3);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location/history`)).status, 401);
+  } finally { await app.close(); }
+});
