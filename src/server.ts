@@ -374,6 +374,16 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      if (locationMatch && method === "DELETE") {
+        const device = getDevice(decodeURIComponent(locationMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
+        audit(device.id, "location_deleted", device.owner_id);
+        sendJson(response, 200, { deleted: result.changes > 0 });
+        return;
+      }
+
       const sharesMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/shares$/);
       if (sharesMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(sharesMatch[1]));
