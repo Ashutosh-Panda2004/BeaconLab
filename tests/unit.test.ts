@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   apiKeyMatches,
   applyPrecision,
+  coarseAccuracyMeters,
   coarseCoordinate,
+  coarseTimestamp,
   hashApiKey,
   isShareActive,
   parseLocationInput,
@@ -57,4 +59,10 @@ test("share activity respects expiry and revocation", () => {
     isShareActive("2026-12-11T01:00:00.000Z", "2026-12-10T23:00:00.000Z", now),
     false,
   );
+});
+
+test("coarse metadata is bucketed", () => {
+  assert.equal(coarseAccuracyMeters(8), 1000);
+  assert.equal(coarseAccuracyMeters(1500), 2000);
+  assert.equal(coarseTimestamp("2026-12-11T00:37:42.123Z"), "2026-12-11T00:00:00.000Z");
 });

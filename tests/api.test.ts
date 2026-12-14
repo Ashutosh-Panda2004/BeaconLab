@@ -107,6 +107,8 @@ test("privacy flow: register, update, coarse share, expiry, and revocation", asy
     assert.equal(shared.body.latitude, 12.97);
     assert.equal(shared.body.longitude, 77.59);
     assert.equal(shared.body.precisionApplied, "coarse");
+    assert.equal(shared.body.accuracyMeters, 1000);
+    assert.equal(shared.body.recordedAt, "2026-12-11T00:00:00.000Z");
 
     const ownerView = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location`, {
       headers: ownerHeaders,

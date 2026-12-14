@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 import {
   apiKeyMatches,
   applyPrecision,
+  coarseAccuracyMeters,
+  coarseTimestamp,
   hashApiKey,
   isShareActive,
   parseLocationInput,
@@ -289,8 +291,12 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         sendJson(response, 200, {
           deviceId: device.id,
           ...coordinates,
-          accuracyMeters: location.accuracy_meters,
-          recordedAt: location.recorded_at,
+          accuracyMeters:
+            precision === "coarse"
+              ? coarseAccuracyMeters(location.accuracy_meters)
+              : location.accuracy_meters,
+          recordedAt:
+            precision === "coarse" ? coarseTimestamp(location.recorded_at) : location.recorded_at,
           precisionApplied: precision,
         });
         return;
