@@ -96,3 +96,14 @@ export function parseLocationInput(
 export function isShareActive(expiresAt: string, revokedAt: string | null, now: Date): boolean {
   return revokedAt === null && new Date(expiresAt).getTime() > now.getTime();
 }
+
+/** Coarse shares must not leak exact accuracy or timestamp metadata. */
+export function coarseAccuracyMeters(value: number): number {
+  return Math.max(1000, Math.ceil(value / 1000) * 1000);
+}
+
+export function coarseTimestamp(value: string): string {
+  const date = new Date(value);
+  date.setUTCMinutes(0, 0, 0);
+  return date.toISOString();
+}
