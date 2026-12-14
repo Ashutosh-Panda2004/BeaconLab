@@ -217,6 +217,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      if (method === "GET" && url.pathname === "/openapi.json") {
+        sendJson(response, 200, openApiDocument);
+        return;
+      }
+
       if (method === "GET" && url.pathname === "/health") {
         sendJson(response, 200, { status: "ok", service: "beaconlab" });
         return;
@@ -588,6 +593,36 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
   return { server, db };
 }
+
+const openApiDocument = {
+  openapi: "3.1.0",
+  info: { title: "BeaconLab", version: "1.0.0" },
+  paths: {
+    "/health": { get: { summary: "Liveness check" } },
+    "/ready": { get: { summary: "Readiness check" } },
+    "/metrics": { get: { summary: "Counters, token protected when configured" } },
+    "/api/devices": { post: { summary: "Register a device" } },
+    "/api/devices/{id}": {
+      patch: { summary: "Rename a device" },
+      delete: { summary: "Delete a device" },
+    },
+    "/api/devices/{id}/location": {
+      get: { summary: "Read location as owner or viewer" },
+      post: { summary: "Publish a location" },
+      delete: { summary: "Delete the stored location" },
+    },
+    "/api/devices/{id}/location/history": { get: { summary: "Owner location history" } },
+    "/api/devices/{id}/shares": {
+      get: { summary: "List shares" },
+      post: { summary: "Create a share" },
+    },
+    "/api/devices/{id}/shares/{shareId}": { delete: { summary: "Revoke a share" } },
+    "/api/devices/{id}/api-key/rotate": { post: { summary: "Rotate the API key" } },
+    "/api/devices/{id}/export": { get: { summary: "Export owner data" } },
+    "/api/devices/{id}/audit": { get: { summary: "Owner audit trail" } },
+    "/api/devices/{id}/geofence/evaluate": { post: { summary: "Evaluate a geofence" } },
+  },
+};
 
 const webUi = `<!doctype html>
 <html lang="en">

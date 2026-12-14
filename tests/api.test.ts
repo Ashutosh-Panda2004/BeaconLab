@@ -407,3 +407,14 @@ test("owner can read location history newest first", async () => {
     assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location/history`)).status, 401);
   } finally { await app.close(); }
 });
+
+test("openapi document lists the main routes", async () => {
+  const app = await startTestServer();
+  try {
+    const doc = await jsonRequest(app.baseUrl, "/openapi.json");
+    assert.equal(doc.status, 200);
+    assert.equal(doc.body.openapi, "3.1.0");
+    assert.ok(doc.body.paths["/api/devices/{id}/location"]);
+    assert.ok(doc.body.paths["/api/devices/{id}/shares"]);
+  } finally { await app.close(); }
+});
