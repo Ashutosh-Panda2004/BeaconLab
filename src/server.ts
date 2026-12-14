@@ -348,6 +348,19 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       }
 
       const sharesMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/shares$/);
+      if (sharesMatch && method === "GET") {
+        const device = getDevice(decodeURIComponent(sharesMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const rows = db.prepare("SELECT * FROM shares WHERE device_id = ? ORDER BY created_at DESC").all(device.id) as unknown as ShareRow[];
+        sendJson(response, 200, { shares: rows.map((share) => ({
+          id: share.id, viewerId: share.viewer_id, precision: share.precision,
+          expiresAt: share.expires_at, revokedAt: share.revoked_at, createdAt: share.created_at,
+          active: isShareActive(share.expires_at, share.revoked_at, now()),
+        })) });
+        return;
+      }
+
       if (sharesMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(sharesMatch[1]));
         if (!device) {
