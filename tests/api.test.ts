@@ -269,3 +269,17 @@ test("deleting a device removes its location and shares", async () => {
     assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`)).status, 404);
   } finally { await app.close(); }
 });
+
+test("owner export contains device data but no key material", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    const exported = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/export`, { headers: h });
+    assert.equal(exported.status, 200);
+    assert.equal(exported.body.location.latitude, 1);
+    assert.equal(JSON.stringify(exported.body).includes("api_key"), false);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/export`)).status, 401);
+  } finally { await app.close(); }
+});

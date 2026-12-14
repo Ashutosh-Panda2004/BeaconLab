@@ -261,6 +261,23 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      const exportMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/export$/);
+      if (exportMatch && method === "GET") {
+        const device = getDevice(decodeURIComponent(exportMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const location = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE device_id = ?").get(device.id) as LocationRow | undefined;
+        const shares = db.prepare("SELECT id, viewer_id, precision, expires_at, revoked_at, created_at FROM shares WHERE device_id = ? ORDER BY created_at DESC").all(device.id);
+        audit(device.id, "data_exported", device.owner_id);
+        sendJson(response, 200, {
+          device: { id: device.id, ownerId: device.owner_id, name: device.name, createdAt: device.created_at },
+          location: location ?? null,
+          shares,
+          exportedAt: now().toISOString(),
+        });
+        return;
+      }
+
       const locationMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/location$/);
       if (locationMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(locationMatch[1]));
