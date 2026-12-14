@@ -320,3 +320,16 @@ test("responses carry a request id and echo a valid incoming one", async () => {
     assert.notEqual(invalid.headers.get("x-request-id"), "bad id with spaces");
   } finally { await app.close(); }
 });
+
+test("JSON and HTML responses carry security headers", async () => {
+  const app = await startTestServer();
+  try {
+    for (const path of ["/health", "/"]) {
+      const res = await fetch(`${app.baseUrl}${path}`);
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(res.headers.get("x-frame-options"), "DENY");
+      await res.text();
+    }
+  } finally { await app.close(); }
+});

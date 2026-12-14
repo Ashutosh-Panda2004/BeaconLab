@@ -55,6 +55,9 @@ function sendJson(response: ServerResponse, status: number, body: unknown, extra
     "content-length": Buffer.byteLength(payload),
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY",
+    "cross-origin-resource-policy": "same-origin",
     ...extraHeaders,
   });
   response.end(payload);
@@ -186,6 +189,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           "cache-control": "no-store",
           "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
           "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "x-frame-options": "DENY",
         });
         response.end(webUi);
         return;
