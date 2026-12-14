@@ -4,12 +4,12 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { createBeaconLabServer } from "../src/server.js";
 
-async function startTestServer() {
+async function startTestServer(rateLimitPerMinute = 1_000) {
   let current = new Date("2026-12-11T00:00:00.000Z");
   const { server, db } = createBeaconLabServer({
     dbPath: ":memory:",
     now: () => current,
-    rateLimitPerMinute: 1_000,
+    rateLimitPerMinute,
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -191,5 +191,18 @@ test("revoking the newest share does not fall back to an older share", async () 
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares/${newer.body.id}`, { method: "DELETE", headers: h });
     const after = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`);
     assert.equal(after.status, 403);
+  } finally { await app.close(); }
+});
+
+test("rate limited responses carry retry headers", async () => {
+  const app = await startTestServer(2);
+  try {
+    await fetch(`${app.baseUrl}/health`);
+    await fetch(`${app.baseUrl}/health`);
+    const limited = await fetch(`${app.baseUrl}/health`);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get("x-ratelimit-limit"), "2");
+    assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
+    assert.ok(Number(limited.headers.get("retry-after")) >= 1);
   } finally { await app.close(); }
 });

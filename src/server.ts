@@ -47,13 +47,14 @@ interface ShareRow {
 
 const MAX_BODY_BYTES = 64 * 1024;
 
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
+function sendJson(response: ServerResponse, status: number, body: unknown, extraHeaders: Record<string,string> = {}): void {
   const payload = JSON.stringify(body);
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
+    ...extraHeaders,
   });
   response.end(payload);
 }
@@ -148,8 +149,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     const url = new URL(request.url ?? "/", "http://localhost");
     const method = request.method ?? "GET";
 
-    const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${url.pathname}`;
     const currentTime = now().getTime();
+    if (buckets.size > 10_000) {
+      for (const [key, value] of buckets) if (value.resetAt <= currentTime) buckets.delete(key);
+    }
+    const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${url.pathname}`;
     const bucket = buckets.get(bucketKey);
     if (!bucket || bucket.resetAt <= currentTime) {
       buckets.set(bucketKey, { count: 1, resetAt: currentTime + 60_000 });
@@ -157,7 +161,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       bucket.count += 1;
       if (bucket.count > rateLimit) {
         metrics.errors += 1;
-        sendJson(response, 429, { error: "rate_limited" });
+        const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000));
+        sendJson(response, 429, { error: "rate_limited" }, {
+          "retry-after": String(retryAfter),
+          "x-ratelimit-limit": String(rateLimit),
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.ceil(bucket.resetAt / 1000)),
+        });
         return;
       }
     }
