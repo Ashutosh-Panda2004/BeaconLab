@@ -333,3 +333,16 @@ test("JSON and HTML responses carry security headers", async () => {
     }
   } finally { await app.close(); }
 });
+
+test("non-JSON request bodies are rejected with 415", async () => {
+  const app = await startTestServer();
+  try {
+    const res = await fetch(`${app.baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "ownerId=o",
+    });
+    assert.equal(res.status, 415);
+    assert.deepEqual(await res.json(), { error: "unsupported_media_type" });
+  } finally { await app.close(); }
+});
