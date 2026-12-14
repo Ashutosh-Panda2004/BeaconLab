@@ -217,3 +217,17 @@ test("metrics require the configured token", async () => {
     assert.equal(typeof ok.body.requests, "number");
   } finally { await app.close(); }
 });
+
+test("api key rotation invalidates the old key", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const rotated = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/api-key/rotate`, { method: "POST", headers: { "x-api-key": reg.body.apiKey } });
+    assert.equal(rotated.status, 200);
+    assert.notEqual(rotated.body.apiKey, reg.body.apiKey);
+    const oldKey = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: { "x-api-key": reg.body.apiKey }, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    assert.equal(oldKey.status, 401);
+    const newKey = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: { "x-api-key": rotated.body.apiKey }, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    assert.equal(newKey.status, 202);
+  } finally { await app.close(); }
+});
