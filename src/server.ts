@@ -64,6 +64,10 @@ function sendJson(response: ServerResponse, status: number, body: unknown, extra
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
+  const contentType = request.headers["content-type"];
+  if (contentType && !contentType.toLowerCase().startsWith("application/json")) {
+    throw new Error("unsupported media type");
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -501,8 +505,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     } catch (error) {
       metrics.errors += 1;
       const message = error instanceof Error ? error.message : "internal_error";
-      const status = message === "request body too large" ? 413 : 400;
-      sendJson(response, status, { error: status === 413 ? message : "invalid_request" });
+      const status =
+        message === "request body too large" ? 413 : message === "unsupported media type" ? 415 : 400;
+      sendJson(response, status, {
+        error: status === 400 ? "invalid_request" : message.replaceAll(" ", "_"),
+      });
     }
   });
 
