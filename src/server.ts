@@ -485,6 +485,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 400, { error: "expiresInMinutes must be between 1 and 10080" });
           return;
         }
+        if (precision === "exact" && expiresInMinutes > 24 * 60) {
+          sendJson(response, 400, { error: "exact shares cannot exceed 1440 minutes" });
+          return;
+        }
         const id = randomUUID();
         const createdAt = now();
         const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
