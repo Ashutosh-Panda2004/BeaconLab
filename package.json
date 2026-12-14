@@ -19,7 +19,8 @@
         "test": "npm run build && node --test dist/tests/unit.test.js dist/tests/api.test.js",
         "test:all": "npm test && npm run test:e2e",
         "test:api": "npm run build && node --test dist/tests/api.test.js",
-        "test:e2e": "npm run build && playwright test"
+        "test:e2e": "npm run build && playwright test",
+        "simulate:gps": "npm run build && node scripts/gps-simulator.mjs"
     },
     "type": "module",
     "version": "1.0.0"
