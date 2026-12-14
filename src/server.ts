@@ -86,6 +86,11 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
 
+function requiredId(body: Record<string, unknown>, field: string): string | null {
+  const value = requiredString(body, field);
+  return value && /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/.test(value) ? value : null;
+}
+
 function requiredString(body: Record<string, unknown>, field: string): string | null {
   const value = body[field];
   return typeof value === "string" && value.trim().length > 0 && value.length <= 120
@@ -225,7 +230,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (method === "POST" && url.pathname === "/api/devices") {
         const body = (await readJson(request)) as Record<string, unknown>;
-        const ownerId = requiredString(body, "ownerId");
+        const ownerId = requiredId(body, "ownerId");
         const name = requiredString(body, "name");
         if (!ownerId || !name) {
           sendJson(response, 400, { error: "ownerId and name are required" });
@@ -460,7 +465,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           return;
         }
         const body = (await readJson(request)) as Record<string, unknown>;
-        const viewerId = requiredString(body, "viewerId");
+        const viewerId = requiredId(body, "viewerId");
         const precision = body.precision ?? "coarse";
         const expiresInMinutes = body.expiresInMinutes ?? 60;
         if (!viewerId) {
