@@ -6,6 +6,7 @@ import {
   coarseAccuracyMeters,
   coarseCoordinate,
   coarseTimestamp,
+  distanceMeters,
   hashApiKey,
   isShareActive,
   locationFreshness,
@@ -72,4 +73,10 @@ test("freshness reports age and staleness, bucketed when coarse", () => {
   const later = new Date("2026-12-11T01:20:30.000Z");
   assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "exact"), { ageSeconds: 1230, stale: true });
   assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "coarse"), { ageSeconds: 0, stale: true });
+});
+
+test("distanceMeters matches a known city pair", () => {
+  const d = distanceMeters(12.9716, 77.5946, 13.0827, 80.2707);
+  assert.ok(d > 280_000 && d < 300_000, String(d));
+  assert.equal(distanceMeters(0, 0, 0, 0), 0);
 });

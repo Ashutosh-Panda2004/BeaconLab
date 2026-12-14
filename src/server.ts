@@ -7,6 +7,7 @@ import {
   applyPrecision,
   coarseAccuracyMeters,
   coarseTimestamp,
+  distanceMeters,
   hashApiKey,
   isShareActive,
   locationFreshness,
@@ -412,6 +413,25 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
         audit(device.id, "location_deleted", device.owner_id);
         sendJson(response, 200, { deleted: result.changes > 0 });
+        return;
+      }
+
+      const geofenceMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/geofence\/evaluate$/);
+      if (geofenceMatch && method === "POST") {
+        const device = getDevice(decodeURIComponent(geofenceMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const { latitude, longitude, radiusMeters } = body;
+        if (
+          typeof latitude !== "number" || latitude < -90 || latitude > 90 ||
+          typeof longitude !== "number" || longitude < -180 || longitude > 180 ||
+          typeof radiusMeters !== "number" || radiusMeters <= 0 || radiusMeters > 100_000
+        ) { sendJson(response, 400, { error: "latitude, longitude and radiusMeters are required" }); return; }
+        const location = db.prepare("SELECT * FROM locations WHERE device_id = ?").get(device.id) as LocationRow | undefined;
+        if (!location) { sendJson(response, 404, { error: "location_not_available" }); return; }
+        const distance = distanceMeters(location.latitude, location.longitude, latitude, longitude);
+        sendJson(response, 200, { inside: distance <= radiusMeters, distanceMeters: Math.round(distance), radiusMeters });
         return;
       }
 
