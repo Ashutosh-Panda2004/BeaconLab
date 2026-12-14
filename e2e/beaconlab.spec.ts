@@ -19,6 +19,15 @@ test("owner can register, share coarse location, and viewer can read it", async 
   await page.getByRole("button", { name: "View shared location" }).click();
   await expect(page.getByRole("status")).toContainText('"latitude": 12.97');
   await expect(page.getByRole("status")).toContainText('"precisionApplied": "coarse"');
+
+  await page.getByRole("button", { name: "List my shares" }).click();
+  await expect(page.getByRole("status")).toContainText('"active": true');
+
+  await page.getByRole("button", { name: "Revoke share" }).click();
+  await expect(page.getByRole("status")).toContainText('"revoked": true');
+
+  await page.getByRole("button", { name: "View shared location" }).click();
+  await expect(page.getByRole("status")).toContainText("location_not_shared");
 });
 
 test("UI explains that a device must be registered first", async ({ page }) => {

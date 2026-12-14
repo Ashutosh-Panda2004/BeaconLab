@@ -666,6 +666,8 @@ const webUi = `<!doctype html>
       <select id="precision"><option value="coarse">Coarse</option><option value="exact">Exact</option></select>
       <br><button id="shareButton" type="button">Send location and create share</button>
       <button id="viewButton" type="button">View shared location</button>
+      <button id="revokeButton" type="button">Revoke share</button>
+      <button id="listSharesButton" type="button">List my shares</button>
     </section>
 
     <h2>Result</h2>
@@ -673,6 +675,7 @@ const webUi = `<!doctype html>
   </main>
   <script>
     let device;
+    let lastShare;
     const result = document.querySelector('#result');
     const show = (value) => { result.textContent = JSON.stringify(value, null, 2); };
     async function call(path, options = {}) {
@@ -692,6 +695,7 @@ const webUi = `<!doctype html>
         if (!device) throw new Error('Register a device first');
         await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: Number(latitude.value), longitude: Number(longitude.value), accuracyMeters: 8 }) });
         const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId: viewerId.value, precision: precision.value, expiresInMinutes: 60 }) });
+        lastShare = share;
         show(share);
       } catch (error) { show({ error: error.message }); }
     });
@@ -699,6 +703,19 @@ const webUi = `<!doctype html>
       try {
         if (!device) throw new Error('Register a device first');
         show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(viewerId.value)));
+      } catch (error) { show({ error: error.message }); }
+    });
+    document.querySelector('#revokeButton').addEventListener('click', async () => {
+      try {
+        if (!device || !lastShare) throw new Error('Create a share first');
+        show(await call('/api/devices/' + device.id + '/shares/' + lastShare.id, { method: 'DELETE', headers: { 'x-api-key': device.apiKey } }));
+        lastShare = undefined;
+      } catch (error) { show({ error: error.message }); }
+    });
+    document.querySelector('#listSharesButton').addEventListener('click', async () => {
+      try {
+        if (!device) throw new Error('Register a device first');
+        show(await call('/api/devices/' + device.id + '/shares', { headers: { 'x-api-key': device.apiKey } }));
       } catch (error) { show({ error: error.message }); }
     });
   </script>
