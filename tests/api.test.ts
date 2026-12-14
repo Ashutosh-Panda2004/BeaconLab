@@ -381,3 +381,15 @@ test("owner and viewer IDs reject spaces and control characters", async () => {
     assert.equal(badShare.status, 400);
   } finally { await app.close(); }
 });
+
+test("exact shares are capped at 24 hours, coarse are not", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    const exact = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "exact", expiresInMinutes: 1441 }) });
+    assert.equal(exact.status, 400);
+    const coarse = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "coarse", expiresInMinutes: 10080 }) });
+    assert.equal(coarse.status, 201);
+  } finally { await app.close(); }
+});
