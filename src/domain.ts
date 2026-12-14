@@ -48,6 +48,11 @@ export function parseLocationInput(
   }
 
   const body = value as Record<string, unknown>;
+  const allowed = new Set(["latitude", "longitude", "accuracyMeters", "recordedAt"]);
+  const unknown = Object.keys(body).find((key) => !allowed.has(key));
+  if (unknown) {
+    return { ok: false, error: `unknown field: ${unknown}` };
+  }
   const latitude = body.latitude;
   const longitude = body.longitude;
   const accuracyMeters = body.accuracyMeters ?? 10;
