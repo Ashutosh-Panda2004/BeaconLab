@@ -501,6 +501,21 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      const knownRoutes: Array<[RegExp, string]> = [
+        [/^\/$/, "GET"],
+        [/^\/(health|ready|metrics)$/, "GET"],
+        [/^\/api\/devices$/, "POST"],
+        [/^\/api\/devices\/[^/]+$/, "PATCH, DELETE"],
+        [/^\/api\/devices\/[^/]+\/location$/, "GET, POST, DELETE"],
+        [/^\/api\/devices\/[^/]+\/shares$/, "GET, POST"],
+        [/^\/api\/devices\/[^/]+\/shares\/[^/]+$/, "DELETE"],
+        [/^\/api\/devices\/[^/]+\/(api-key\/rotate|export|audit)$/, "GET, POST"],
+      ];
+      const known = knownRoutes.find(([pattern]) => pattern.test(url.pathname));
+      if (known) {
+        sendJson(response, 405, { error: "method_not_allowed" }, { allow: known[1] });
+        return;
+      }
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
       metrics.errors += 1;
