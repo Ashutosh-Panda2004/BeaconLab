@@ -308,3 +308,15 @@ test("owner can read the audit trail with a limit", async () => {
     assert.equal(audit.body.events[0].event_type, "location_updated");
   } finally { await app.close(); }
 });
+
+test("responses carry a request id and echo a valid incoming one", async () => {
+  const app = await startTestServer();
+  try {
+    const generated = await fetch(`${app.baseUrl}/health`);
+    assert.ok((generated.headers.get("x-request-id") ?? "").length > 0);
+    const echoed = await fetch(`${app.baseUrl}/health`, { headers: { "x-request-id": "trace-123" } });
+    assert.equal(echoed.headers.get("x-request-id"), "trace-123");
+    const invalid = await fetch(`${app.baseUrl}/health`, { headers: { "x-request-id": "bad id with spaces" } });
+    assert.notEqual(invalid.headers.get("x-request-id"), "bad id with spaces");
+  } finally { await app.close(); }
+});
