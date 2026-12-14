@@ -295,3 +295,16 @@ test("owner can delete the stored location", async () => {
     assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { headers: h })).status, 404);
   } finally { await app.close(); }
 });
+
+test("owner can read the audit trail with a limit", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    const audit = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/audit?limit=1`, { headers: h });
+    assert.equal(audit.status, 200);
+    assert.equal(audit.body.events.length, 1);
+    assert.equal(audit.body.events[0].event_type, "location_updated");
+  } finally { await app.close(); }
+});
