@@ -369,3 +369,15 @@ test("geofence evaluation reports inside and distance", async () => {
     assert.equal(outside.body.inside, false);
   } finally { await app.close(); }
 });
+
+test("owner and viewer IDs reject spaces and control characters", async () => {
+  const app = await startTestServer();
+  try {
+    const bad = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "bad id", name: "P" }) });
+    assert.equal(bad.status, 400);
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "good-id_1", name: "P" }) });
+    assert.equal(reg.status, 201);
+    const badShare = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: { "x-api-key": reg.body.apiKey }, body: JSON.stringify({ viewerId: "bad viewer" }) });
+    assert.equal(badShare.status, 400);
+  } finally { await app.close(); }
+});
