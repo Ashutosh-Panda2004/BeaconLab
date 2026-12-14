@@ -147,6 +147,12 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
   const server = createServer(async (request, response) => {
     metrics.requests += 1;
+    const incomingId = request.headers["x-request-id"];
+    const requestId =
+      typeof incomingId === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(incomingId)
+        ? incomingId
+        : randomUUID();
+    response.setHeader("x-request-id", requestId);
     const url = new URL(request.url ?? "/", "http://localhost");
     const method = request.method ?? "GET";
 
