@@ -225,6 +225,20 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         return;
       }
 
+      const deviceMatch = url.pathname.match(/^\/api\/devices\/([^/]+)$/);
+      if (deviceMatch && method === "PATCH") {
+        const device = getDevice(decodeURIComponent(deviceMatch[1]));
+        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const body = (await readJson(request)) as Record<string, unknown>;
+        const name = requiredString(body, "name");
+        if (!name) { sendJson(response, 400, { error: "name is required" }); return; }
+        db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
+        audit(device.id, "device_renamed", device.owner_id);
+        sendJson(response, 200, { id: device.id, ownerId: device.owner_id, name });
+        return;
+      }
+
       const rotateMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/api-key\/rotate$/);
       if (rotateMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(rotateMatch[1]));

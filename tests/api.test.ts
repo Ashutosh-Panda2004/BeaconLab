@@ -231,3 +231,15 @@ test("api key rotation invalidates the old key", async () => {
     assert.equal(newKey.status, 202);
   } finally { await app.close(); }
 });
+
+test("owner can rename a device, others cannot", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "Old" }) });
+    const denied = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}`, { method: "PATCH", headers: { "x-api-key": "wrong" }, body: JSON.stringify({ name: "New" }) });
+    assert.equal(denied.status, 401);
+    const renamed = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}`, { method: "PATCH", headers: { "x-api-key": reg.body.apiKey }, body: JSON.stringify({ name: "  New name  " }) });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.name, "New name");
+  } finally { await app.close(); }
+});
