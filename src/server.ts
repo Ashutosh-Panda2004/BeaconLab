@@ -17,6 +17,7 @@ export interface BeaconLabOptions {
   dbPath?: string;
   now?: () => Date;
   rateLimitPerMinute?: number;
+  metricsToken?: string;
 }
 
 interface DeviceRow {
@@ -196,6 +197,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       }
 
       if (method === "GET" && url.pathname === "/metrics") {
+        const token = options.metricsToken ?? process.env.METRICS_TOKEN;
+        if (token && request.headers["x-metrics-token"] !== token) {
+          sendJson(response, 401, { error: "metrics_unauthorized" });
+          return;
+        }
         sendJson(response, 200, metrics);
         return;
       }

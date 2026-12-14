@@ -4,12 +4,13 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { createBeaconLabServer } from "../src/server.js";
 
-async function startTestServer(rateLimitPerMinute = 1_000) {
+async function startTestServer(rateLimitPerMinute = 1_000, metricsToken?: string) {
   let current = new Date("2026-12-11T00:00:00.000Z");
   const { server, db } = createBeaconLabServer({
     dbPath: ":memory:",
     now: () => current,
     rateLimitPerMinute,
+    metricsToken,
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -204,5 +205,15 @@ test("rate limited responses carry retry headers", async () => {
     assert.equal(limited.headers.get("x-ratelimit-limit"), "2");
     assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
     assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+  } finally { await app.close(); }
+});
+
+test("metrics require the configured token", async () => {
+  const app = await startTestServer(1_000, "s3cret");
+  try {
+    assert.equal((await jsonRequest(app.baseUrl, "/metrics")).status, 401);
+    const ok = await jsonRequest(app.baseUrl, "/metrics", { headers: { "x-metrics-token": "s3cret" } });
+    assert.equal(ok.status, 200);
+    assert.equal(typeof ok.body.requests, "number");
   } finally { await app.close(); }
 });
