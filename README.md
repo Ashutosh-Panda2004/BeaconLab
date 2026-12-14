@@ -99,7 +99,7 @@ docker compose up --build
 kubectl apply -f k8s/beaconlab.yaml
 ```
 
-The Kubernetes manifest is a deployment starting point. A production version should replace SQLite and `emptyDir` with a replicated database and durable storage, terminate TLS at the ingress, and manage secrets through the platform secret store.
+The Kubernetes manifest runs a single replica on a persistent volume claim, which matches the single-writer SQLite design. A production version should replace SQLite with a replicated database before scaling out, terminate TLS at the ingress, and manage secrets through the platform secret store.
 
 ## Test strategy
 
