@@ -257,3 +257,15 @@ test("owner can list shares with active flags", async () => {
     assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`)).status, 401);
   } finally { await app.close(); }
 });
+
+test("deleting a device removes its location and shares", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v" }) });
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}`, { method: "DELETE", headers: h })).status, 200);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`)).status, 404);
+  } finally { await app.close(); }
+});
