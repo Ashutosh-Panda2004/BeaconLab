@@ -114,3 +114,12 @@ export function locationFreshness(recordedAt: string, now: Date, precision: Prec
   const ageSeconds = precision === "coarse" ? Math.floor(rawAge / 3600) * 3600 : rawAge;
   return { ageSeconds, stale: rawAge > 15 * 60 };
 }
+
+/** Great-circle distance in metres between two coordinates. */
+export function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = rad(bLat - aLat);
+  const dLng = rad(bLng - aLng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 6_371_000 * 2 * Math.asin(Math.sqrt(h));
+}

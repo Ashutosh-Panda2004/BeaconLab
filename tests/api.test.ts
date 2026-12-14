@@ -356,3 +356,16 @@ test("known paths with wrong methods return 405 and Allow", async () => {
     assert.equal((await jsonRequest(app.baseUrl, "/nope")).status, 404);
   } finally { await app.close(); }
 });
+
+test("geofence evaluation reports inside and distance", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 12.9716, longitude: 77.5946 }) });
+    const inside = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/geofence/evaluate`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 12.972, longitude: 77.595, radiusMeters: 500 }) });
+    assert.equal(inside.body.inside, true);
+    const outside = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/geofence/evaluate`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 13.0827, longitude: 80.2707, radiusMeters: 500 }) });
+    assert.equal(outside.body.inside, false);
+  } finally { await app.close(); }
+});
