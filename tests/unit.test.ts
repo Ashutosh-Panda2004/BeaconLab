@@ -12,6 +12,7 @@ import {
   locationFreshness,
   parseLocationInput,
 } from "../src/domain.js";
+import { simulateFixes } from "../src/simulator.js";
 
 const now = new Date("2026-12-11T00:00:00.000Z");
 
@@ -79,4 +80,11 @@ test("distanceMeters matches a known city pair", () => {
   const d = distanceMeters(12.9716, 77.5946, 13.0827, 80.2707);
   assert.ok(d > 280_000 && d < 300_000, String(d));
   assert.equal(distanceMeters(0, 0, 0, 0), 0);
+});
+
+test("gps simulator is deterministic and injects faults", () => {
+  const base = { seed: 42, count: 5, startLatitude: 12.97, startLongitude: 77.59, startTime: now };
+  assert.deepEqual(simulateFixes(base), simulateFixes(base));
+  assert.equal(simulateFixes({ ...base, fault: "inaccurate" })[0].accuracyMeters, 5000);
+  assert.ok(simulateFixes({ ...base, fault: "jump" })[2].latitude > 13);
 });
