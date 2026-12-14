@@ -243,3 +243,17 @@ test("owner can rename a device, others cannot", async () => {
     assert.equal(renamed.body.name, "New name");
   } finally { await app.close(); }
 });
+
+test("owner can list shares with active flags", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "a", expiresInMinutes: 30 }) });
+    const list = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { headers: h });
+    assert.equal(list.status, 200);
+    assert.equal(list.body.shares.length, 1);
+    assert.equal(list.body.shares[0].active, true);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`)).status, 401);
+  } finally { await app.close(); }
+});
