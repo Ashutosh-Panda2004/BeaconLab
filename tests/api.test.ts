@@ -346,3 +346,13 @@ test("non-JSON request bodies are rejected with 415", async () => {
     assert.deepEqual(await res.json(), { error: "unsupported_media_type" });
   } finally { await app.close(); }
 });
+
+test("known paths with wrong methods return 405 and Allow", async () => {
+  const app = await startTestServer();
+  try {
+    const res = await fetch(`${app.baseUrl}/health`, { method: "POST" });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), "GET");
+    assert.equal((await jsonRequest(app.baseUrl, "/nope")).status, 404);
+  } finally { await app.close(); }
+});
