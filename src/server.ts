@@ -268,10 +268,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
               "SELECT * FROM shares WHERE device_id = ? AND viewer_id = ? ORDER BY created_at DESC",
             )
             .all(device.id, viewerId) as unknown as ShareRow[];
-          const active = shares.find((share) =>
-            isShareActive(share.expires_at, share.revoked_at, now()),
-          );
-          precision = active?.precision ?? null;
+          // The newest share for a viewer governs. Revoking or expiring it
+          // must not silently fall back to an older, wider share.
+          const latest = shares[0];
+          precision =
+            latest && isShareActive(latest.expires_at, latest.revoked_at, now())
+              ? latest.precision
+              : null;
         }
         if (!precision) {
           audit(device.id, "location_read_denied", viewerId);
