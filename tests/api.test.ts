@@ -509,3 +509,27 @@ test("denied traffic cannot evict genuine audit history and actor comes from the
     assert.ok(denied.length <= 100);
   } finally { await app.close(); }
 });
+
+test("share lifecycle: supersede, location delete and key rotation revoke tokens", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    const h = { "x-api-key": reg.body.apiKey as string };
+    const id = reg.body.id as string;
+    await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    const first = await jsonRequest(app.baseUrl, `/api/devices/${id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "fam", precision: "coarse", expiresInMinutes: 10080 }) });
+    const second = await jsonRequest(app.baseUrl, `/api/devices/${id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "fam", precision: "exact", expiresInMinutes: 60 }) });
+    const list = await jsonRequest(app.baseUrl, `/api/devices/${id}/shares`, { headers: h });
+    assert.equal(list.body.shares.find((s: any) => s.id === first.body.id).active, false);
+    assert.equal(list.body.shares.find((s: any) => s.id === second.body.id).active, true);
+    await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "DELETE", headers: h });
+    app.advanceMinutes(2);
+    await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 3, longitude: 4 }) });
+    const revived = await jsonRequest(app.baseUrl, `/api/devices/${id}/location?viewerId=fam`, { headers: { "x-share-token": second.body.shareToken } });
+    assert.equal(revived.status, 403);
+    const third = await jsonRequest(app.baseUrl, `/api/devices/${id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "fam", precision: "exact", expiresInMinutes: 60 }) });
+    await jsonRequest(app.baseUrl, `/api/devices/${id}/api-key/rotate`, { method: "POST", headers: h });
+    const afterRotate = await jsonRequest(app.baseUrl, `/api/devices/${id}/location?viewerId=fam`, { headers: { "x-share-token": third.body.shareToken } });
+    assert.equal(afterRotate.status, 403);
+  } finally { await app.close(); }
+});
