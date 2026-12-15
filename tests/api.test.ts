@@ -466,3 +466,21 @@ test("strict validation rejects unknown fields, null defaults and loose content 
     assert.equal(loose.status, 415);
   } finally { await app.close(); }
 });
+
+test("wrong methods on known routes return 405 with exact Allow", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    for (const [path, method, allow] of [
+      [`/api/devices/${reg.body.id}/location/history`, "POST", "GET"],
+      [`/api/devices/${reg.body.id}/geofence/evaluate`, "GET", "POST"],
+      [`/api/devices/${reg.body.id}/export`, "POST", "GET"],
+      [`/api/devices/${reg.body.id}/api-key/rotate`, "GET", "POST"],
+      ["/openapi.json", "DELETE", "GET"],
+    ] as const) {
+      const res = await fetch(`${app.baseUrl}${path}`, { method });
+      assert.equal(res.status, 405, path);
+      assert.equal(res.headers.get("allow"), allow, path);
+    }
+  } finally { await app.close(); }
+});

@@ -616,13 +616,17 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       const knownRoutes: Array<[RegExp, string]> = [
         [/^\/$/, "GET"],
+        [/^\/openapi\.json$/, "GET"],
         [/^\/(health|ready|metrics)$/, "GET"],
         [/^\/api\/devices$/, "POST"],
         [/^\/api\/devices\/[^/]+$/, "PATCH, DELETE"],
         [/^\/api\/devices\/[^/]+\/location$/, "GET, POST, DELETE"],
+        [/^\/api\/devices\/[^/]+\/location\/history$/, "GET"],
+        [/^\/api\/devices\/[^/]+\/geofence\/evaluate$/, "POST"],
         [/^\/api\/devices\/[^/]+\/shares$/, "GET, POST"],
         [/^\/api\/devices\/[^/]+\/shares\/[^/]+$/, "DELETE"],
-        [/^\/api\/devices\/[^/]+\/(api-key\/rotate|export|audit)$/, "GET, POST"],
+        [/^\/api\/devices\/[^/]+\/api-key\/rotate$/, "POST"],
+        [/^\/api\/devices\/[^/]+\/(export|audit)$/, "GET"],
       ];
       const known = knownRoutes.find(([pattern]) => pattern.test(url.pathname));
       if (known) {
@@ -647,6 +651,7 @@ const openApiDocument = {
   openapi: "3.1.0",
   info: { title: "BeaconLab", version: "1.0.0" },
   paths: {
+    "/openapi.json": { get: { summary: "This OpenAPI document" } },
     "/health": { get: { summary: "Liveness check" } },
     "/ready": { get: { summary: "Readiness check" } },
     "/metrics": { get: { summary: "Counters, token protected when configured" } },

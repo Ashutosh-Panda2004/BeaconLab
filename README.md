@@ -51,6 +51,16 @@ flowchart LR
 | `GET` | `/api/devices/:id/location` | Read as owner, or as viewer with `?viewerId=` plus the `x-share-token` from share creation |
 | `POST` | `/api/devices/:id/shares` | Create an exact or coarse expiring share |
 | `DELETE` | `/api/devices/:id/shares/:shareId` | Revoke a share |
+| `GET` | `/openapi.json` | OpenAPI document |
+| `PATCH` | `/api/devices/:id` | Rename a device (owner key) |
+| `DELETE` | `/api/devices/:id` | Delete a device and its data (owner key) |
+| `POST` | `/api/devices/:id/api-key/rotate` | Rotate the API key (owner key) |
+| `GET` | `/api/devices/:id/shares` | List shares (owner key) |
+| `DELETE` | `/api/devices/:id/location` | Delete location and history (owner key) |
+| `GET` | `/api/devices/:id/location/history` | Location history (owner key) |
+| `POST` | `/api/devices/:id/geofence/evaluate` | Geofence check (owner key) |
+| `GET` | `/api/devices/:id/export` | Export owner data (owner key) |
+| `GET` | `/api/devices/:id/audit` | Audit trail (owner key) |
 
 Example:
 
@@ -103,7 +113,7 @@ The Kubernetes manifest runs a single replica on a persistent volume claim, whic
 
 ## Test strategy
 
-See [docs/test-strategy.md](docs/test-strategy.md) for the risk model, test layers, flake controls, and AI-assisted test authoring guardrails.
+See [docs/test-strategy.md](docs/test-strategy.md) for the risk model, test layers, flake controls, and test authoring guardrails.
 
 ## Project layout
 
