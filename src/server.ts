@@ -782,13 +782,16 @@ const webUi = `<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BeaconLab</title>
   <style>
+    * { box-sizing: border-box; }
     body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 760px; padding: 0 1rem; color: #17202a; }
     section { border: 1px solid #d5dbdb; border-radius: 16px; padding: 1rem 1.25rem; margin: 1rem 0; }
     label { display: block; font-weight: 650; margin: .75rem 0 .25rem; }
     input, select, button { font: inherit; padding: .65rem .8rem; border-radius: 10px; }
-    input, select { width: min(100%, 420px); border: 1px solid #aab7b8; }
-    button { border: 0; background: #14532d; color: white; cursor: pointer; margin-top: 1rem; }
-    pre { background: #f4f6f7; padding: 1rem; border-radius: 12px; overflow: auto; min-height: 3rem; }
+    input, select { width: min(100%, 420px); border: 1px solid #5f6f72; }
+    button { border: 0; background: #14532d; color: white; cursor: pointer; margin-top: 1rem; min-height: 44px; }
+    button:disabled { opacity: .55; cursor: wait; }
+    pre { background: #f4f6f7; padding: 1rem; border-radius: 12px; overflow: auto; min-height: 3rem; white-space: pre-wrap; word-break: break-word; }
+    .hint { color: #44565b; font-size: .92rem; }
   </style>
 </head>
 <body>
@@ -799,26 +802,40 @@ const webUi = `<!doctype html>
     <section aria-labelledby="register-heading">
       <h2 id="register-heading">Register a device</h2>
       <label for="ownerId">Owner ID</label>
-      <input id="ownerId" value="ashutosh">
+      <input id="ownerId" placeholder="your-owner-id" autocomplete="off" autocapitalize="off" autocorrect="off" required>
       <label for="deviceName">Device name</label>
-      <input id="deviceName" value="Travel phone">
+      <input id="deviceName" placeholder="Travel phone" autocomplete="off" required>
       <br><button id="registerButton" type="button">Register device</button>
+      <p class="hint">Your API key is shown once after registering. Save it somewhere safe; it is kept only in this tab.</p>
     </section>
 
     <section aria-labelledby="share-heading">
       <h2 id="share-heading">Send and share location</h2>
       <label for="latitude">Latitude</label>
-      <input id="latitude" type="number" step="any" value="12.971598">
+      <input id="latitude" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="12.971598" required>
       <label for="longitude">Longitude</label>
-      <input id="longitude" type="number" step="any" value="77.594566">
+      <input id="longitude" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="77.594566" required>
       <label for="viewerId">Viewer ID</label>
-      <input id="viewerId" value="family">
+      <input id="viewerId" placeholder="family" autocomplete="off" autocapitalize="off" autocorrect="off" required>
       <label for="precision">Sharing precision</label>
-      <select id="precision"><option value="coarse">Coarse</option><option value="exact">Exact</option></select>
+      <select id="precision"><option value="coarse">Coarse (about 1 km)</option><option value="exact">Exact</option></select>
+      <label for="expiry">Share expires after</label>
+      <select id="expiry"><option value="15">15 minutes</option><option value="60" selected>1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option></select>
+      <p class="hint" id="precisionHint">Coarse shares round your location to about 1 km.</p>
       <br><button id="shareButton" type="button">Send location and create share</button>
-      <button id="viewButton" type="button">View shared location</button>
-      <button id="revokeButton" type="button">Revoke share</button>
       <button id="listSharesButton" type="button">List my shares</button>
+      <div id="shareList"></div>
+    </section>
+
+    <section aria-labelledby="view-heading">
+      <h2 id="view-heading">View a shared location</h2>
+      <label for="viewDeviceId">Device ID</label>
+      <input id="viewDeviceId" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Device ID from the owner">
+      <label for="viewViewerId">Your viewer ID</label>
+      <input id="viewViewerId" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Your viewer ID">
+      <label for="viewToken">Share token</label>
+      <input id="viewToken" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Token from the owner">
+      <br><button id="viewButton" type="button">View shared location</button>
     </section>
 
     <h2>Result</h2>
@@ -827,56 +844,120 @@ const webUi = `<!doctype html>
   <script>
     let device;
     let lastShare;
+    let busy = false;
     const result = document.querySelector('#result');
-    const show = (value) => { result.textContent = JSON.stringify(value, null, 2); };
+    const show = (value) => { result.removeAttribute('role'); result.setAttribute('role', 'status'); result.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2); };
+    const showError = (message) => { result.removeAttribute('role'); result.setAttribute('role', 'alert'); result.textContent = message; };
+    const friendly = {
+      location_not_shared: 'No active share matches that viewer ID and token. Check both, or ask the owner for a new share.',
+      share_not_found: 'That share no longer exists. It may already be revoked.',
+      invalid_api_key: 'The saved API key was rejected. Register the device again.',
+      stale_location: 'A newer location is already stored for this device.',
+      rate_limited: 'Too many requests. Wait a minute and try again.',
+    };
     async function call(path, options = {}) {
-      const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || response.statusText);
+      let response;
+      try {
+        response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } });
+      } catch {
+        throw new Error('Could not reach the server. Check your connection and try again.');
+      }
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(friendly[body.error] || body.error || ('Request failed with status ' + response.status));
       return body;
     }
-    document.querySelector('#registerButton').addEventListener('click', async () => {
-      try {
-        device = await call('/api/devices', { method: 'POST', body: JSON.stringify({ ownerId: document.querySelector('#ownerId').value, name: document.querySelector('#deviceName').value }) });
-        show({ deviceId: device.id, name: device.name, apiKeyStoredInMemory: true });
-      } catch (error) { show({ error: error.message }); }
+    async function guard(button, fn) {
+      if (busy) return;
+      busy = true;
+      const buttons = document.querySelectorAll('button');
+      buttons.forEach((b) => { b.disabled = true; });
+      result.setAttribute('aria-busy', 'true');
+      try { await fn(); }
+      catch (error) { showError(error.message); }
+      finally {
+        busy = false;
+        buttons.forEach((b) => { b.disabled = false; });
+        result.removeAttribute('aria-busy');
+      }
+    }
+    const idPattern = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+    document.querySelector('#precision').addEventListener('change', (event) => {
+      document.querySelector('#precisionHint').textContent = event.target.value === 'exact'
+        ? 'Exact shares reveal your precise location until they expire or you revoke them.'
+        : 'Coarse shares round your location to about 1 km.';
     });
-    document.querySelector('#shareButton').addEventListener('click', async () => {
-      try {
-        if (!device) throw new Error('Register a device first');
-        const latText = document.querySelector('#latitude').value;
-        const lngText = document.querySelector('#longitude').value;
-        const lat = Number(latText);
-        const lng = Number(lngText);
-        if (latText.trim() === '' || lngText.trim() === '' || !(lat >= -90 && lat <= 90) || !(lng >= -180 && lng <= 180)) throw new Error('Enter a valid latitude and longitude');
-        await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: lat, longitude: lng, accuracyMeters: 8 }) });
-        const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId: document.querySelector('#viewerId').value, precision: document.querySelector('#precision').value, expiresInMinutes: 60 }) });
-        lastShare = share;
-        show(share);
-      } catch (error) { show({ error: error.message }); }
-    });
-    document.querySelector('#viewButton').addEventListener('click', async () => {
-      try {
-        if (!device) throw new Error('Register a device first');
-        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(document.querySelector('#viewerId').value), { headers: lastShare ? { 'x-share-token': lastShare.shareToken } : {} }));
-      } catch (error) { show({ error: error.message }); }
-    });
-    document.querySelector('#revokeButton').addEventListener('click', async () => {
-      try {
-        if (!device || !lastShare) throw new Error('Create a share first');
-        show(await call('/api/devices/' + device.id + '/shares/' + lastShare.id, { method: 'DELETE', headers: { 'x-api-key': device.apiKey } }));
-        lastShare = undefined;
-      } catch (error) { show({ error: error.message }); }
-    });
-    document.querySelector('#listSharesButton').addEventListener('click', async () => {
-      try {
-        if (!device) throw new Error('Register a device first');
-        show(await call('/api/devices/' + device.id + '/shares', { headers: { 'x-api-key': device.apiKey } }));
-      } catch (error) { show({ error: error.message }); }
+    document.querySelector('#registerButton').addEventListener('click', (event) => guard(event.target, async () => {
+      const ownerId = document.querySelector('#ownerId').value.trim();
+      const name = document.querySelector('#deviceName').value.trim();
+      if (!idPattern.test(ownerId)) throw new Error('Owner ID must start with a letter or number and use only letters, numbers, dot, underscore, @ or hyphen.');
+      if (!name) throw new Error('Enter a device name.');
+      device = await call('/api/devices', { method: 'POST', body: JSON.stringify({ ownerId, name }) });
+      lastShare = undefined;
+      document.querySelector('#shareList').innerHTML = '';
+      show({ deviceId: device.id, name: device.name, apiKey: device.apiKey, note: 'Save this API key now. It is shown once and kept only in this tab.' });
+    }));
+    document.querySelector('#shareButton').addEventListener('click', (event) => guard(event.target, async () => {
+      if (!device) throw new Error('Register a device first');
+      const latText = document.querySelector('#latitude').value;
+      const lngText = document.querySelector('#longitude').value;
+      const lat = Number(latText);
+      const lng = Number(lngText);
+      if (latText.trim() === '' || lngText.trim() === '' || !(lat >= -90 && lat <= 90) || !(lng >= -180 && lng <= 180)) throw new Error('Enter a valid latitude and longitude');
+      const viewerId = document.querySelector('#viewerId').value.trim();
+      if (!idPattern.test(viewerId)) throw new Error('Viewer ID must start with a letter or number and use only letters, numbers, dot, underscore, @ or hyphen.');
+      await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: lat, longitude: lng, accuracyMeters: 8 }) });
+      const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId, precision: document.querySelector('#precision').value, expiresInMinutes: Number(document.querySelector('#expiry').value) }) });
+      lastShare = share;
+      document.querySelector('#viewDeviceId').value = device.id;
+      document.querySelector('#viewViewerId').value = viewerId;
+      document.querySelector('#viewToken').value = share.shareToken;
+      show({ ...share, note: 'Send the device ID, viewer ID and share token to your viewer. The token is shown once.' });
+    }));
+    document.querySelector('#viewButton').addEventListener('click', (event) => guard(event.target, async () => {
+      const deviceId = document.querySelector('#viewDeviceId').value.trim();
+      const viewerId = document.querySelector('#viewViewerId').value.trim();
+      const token = document.querySelector('#viewToken').value.trim();
+      if (!deviceId || !viewerId || !token) throw new Error('Enter the device ID, viewer ID and share token from the owner.');
+      show(await call('/api/devices/' + encodeURIComponent(deviceId) + '/location?viewerId=' + encodeURIComponent(viewerId), { headers: { 'x-share-token': token } }));
+    }));
+    async function renderShares() {
+      const data = await call('/api/devices/' + device.id + '/shares', { headers: { 'x-api-key': device.apiKey } });
+      const list = document.querySelector('#shareList');
+      list.innerHTML = '';
+      if (!data.shares.length) { list.textContent = 'No shares yet.'; return; }
+      for (const share of data.shares) {
+        const row = document.createElement('p');
+        row.textContent = share.viewerId + ' - ' + share.precision + ' - ' + (share.active ? 'active' : 'inactive') + ' - expires ' + share.expiresAt + ' ';
+        if (share.active) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Revoke share for ' + share.viewerId;
+          button.addEventListener('click', (event) => guard(event.target, async () => {
+            await call('/api/devices/' + device.id + '/shares/' + share.id, { method: 'DELETE', headers: { 'x-api-key': device.apiKey } });
+            if (lastShare && lastShare.id === share.id) lastShare = undefined;
+            show('Share for ' + share.viewerId + ' revoked.');
+            await renderShares();
+          }));
+          row.appendChild(button);
+        }
+        list.appendChild(row);
+      }
+    }
+    document.querySelector('#listSharesButton').addEventListener('click', (event) => guard(event.target, async () => {
+      if (!device) throw new Error('Register a device first');
+      await renderShares();
+      show('Shares listed above. Each active share has its own revoke button.');
+    }));
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
+      const section = event.target.closest('section');
+      const button = section ? section.querySelector('button') : null;
+      if (button) { event.preventDefault(); button.click(); }
     });
   </script>
 </body>
-</html>`;
+</html>
+`;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
