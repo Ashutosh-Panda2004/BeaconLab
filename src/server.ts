@@ -281,7 +281,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         db.prepare("DELETE FROM devices WHERE id = ?").run(device.id);
-        audit(device.id, "device_deleted", device.owner_id);
+        db.prepare("DELETE FROM audit_events WHERE device_id = ?").run(device.id);
         sendJson(response, 200, { deleted: true });
         return;
       }
@@ -305,10 +305,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
-        const events = db.prepare(
+        const rows = db.prepare(
           "SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT ?",
-        ).all(device.id, limit);
-        sendJson(response, 200, { events });
+        ).all(device.id, limit) as Array<{ event_type: string; actor_id: string | null; created_at: string }>;
+        sendJson(response, 200, { events: rows.map((e) => ({ eventType: e.event_type, actorId: e.actor_id, createdAt: e.created_at })) });
         return;
       }
 
@@ -317,13 +317,17 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(exportMatch[1]));
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const location = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE device_id = ?").get(device.id) as LocationRow | undefined;
-        const shares = db.prepare("SELECT id, viewer_id, precision, expires_at, revoked_at, created_at FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id);
+        const loc = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE device_id = ?").get(device.id) as { latitude: number; longitude: number; accuracy_meters: number; recorded_at: string } | undefined;
+        const shareRows = db.prepare("SELECT id, viewer_id, precision, expires_at, revoked_at, created_at FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id) as Array<{ id: string; viewer_id: string; precision: Precision; expires_at: string; revoked_at: string | null; created_at: string }>;
+        const historyRows = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC, id DESC").all(device.id) as Array<{ latitude: number; longitude: number; accuracy_meters: number; recorded_at: string }>;
+        const auditRows = db.prepare("SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC").all(device.id) as Array<{ event_type: string; actor_id: string | null; created_at: string }>;
         audit(device.id, "data_exported", device.owner_id);
         sendJson(response, 200, {
           device: { id: device.id, ownerId: device.owner_id, name: device.name, createdAt: device.created_at },
-          location: location ?? null,
-          shares,
+          location: loc ? { latitude: loc.latitude, longitude: loc.longitude, accuracyMeters: loc.accuracy_meters, recordedAt: loc.recorded_at } : null,
+          history: historyRows.map((h) => ({ latitude: h.latitude, longitude: h.longitude, accuracyMeters: h.accuracy_meters, recordedAt: h.recorded_at })),
+          shares: shareRows.map((sh) => ({ id: sh.id, viewerId: sh.viewer_id, precision: sh.precision, expiresAt: sh.expires_at, revokedAt: sh.revoked_at, createdAt: sh.created_at })),
+          auditEvents: auditRows.map((e) => ({ eventType: e.event_type, actorId: e.actor_id, createdAt: e.created_at })),
           exportedAt: now().toISOString(),
         });
         return;
@@ -434,8 +438,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
+        const historyResult = db.prepare("DELETE FROM location_history WHERE device_id = ?").run(device.id);
         audit(device.id, "location_deleted", device.owner_id);
-        sendJson(response, 200, { deleted: result.changes > 0 });
+        sendJson(response, 200, { deleted: result.changes > 0 || historyResult.changes > 0 });
         return;
       }
 
@@ -446,10 +451,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 50;
-        const history = db.prepare(
-          "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC LIMIT ?",
-        ).all(device.id, limit);
-        sendJson(response, 200, { history });
+        const rows = db.prepare(
+          "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
+        ).all(device.id, limit) as Array<{ latitude: number; longitude: number; accuracy_meters: number; recorded_at: string }>;
+        sendJson(response, 200, { history: rows.map((h) => ({ latitude: h.latitude, longitude: h.longitude, accuracyMeters: h.accuracy_meters, recordedAt: h.recorded_at })) });
         return;
       }
 
