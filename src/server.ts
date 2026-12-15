@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import {
@@ -104,7 +105,11 @@ function hasDuplicateTopLevelKeys(text: string): boolean {
 async function readJson(request: IncomingMessage): Promise<unknown> {
   const contentType = request.headers["content-type"] ?? "";
   const [mediaType, ...params] = contentType.split(";").map((part) => part.trim().toLowerCase());
-  const charset = params.find((part) => part.startsWith("charset="))?.slice("charset=".length).replace(/^"|"$/g, "");
+  const charsetParams = params.filter((part) => part.startsWith("charset="));
+  const charset = charsetParams[0]?.slice("charset=".length).replace(/^"|"$/g, "");
+  if (charsetParams.length > 1 || params.some((part) => part !== "" && !part.startsWith("charset="))) {
+    throw new Error("unsupported media type");
+  }
   const encoding = request.headers["content-encoding"]?.trim().toLowerCase();
   if (mediaType !== "application/json" || (charset !== undefined && charset !== "utf-8" && charset !== "utf8") ||
       (encoding !== undefined && encoding !== "identity")) {
@@ -145,7 +150,7 @@ function requiredString(body: Record<string, unknown>, field: string): string | 
   const normalized = value.normalize("NFC");
   const hasLoneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(normalized);
   return normalized.trim().length > 0 && normalized.trim().length <= 120 &&
-      !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/.test(normalized) &&
+      !/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/.test(normalized) &&
       !hasLoneSurrogate
     ? normalized.trim()
     : null;
@@ -161,7 +166,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
   db: DatabaseSync;
 } {
   const now = options.now ?? (() => new Date());
-  const db = new DatabaseSync(options.dbPath ?? process.env.DB_PATH ?? "./beaconlab.db");
+  const dbPath = options.dbPath ?? process.env.DB_PATH ?? "./beaconlab.db";
+  const db = new DatabaseSync(dbPath);
+  if (dbPath !== ":memory:") {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try { chmodSync(dbPath + suffix, 0o600); } catch { /* file may not exist yet */ }
+    }
+  }
   const rateLimit = options.rateLimitPerMinute ?? 300;
   const buckets = new Map<string, { count: number; resetAt: number }>();
   const metrics = { requests: 0, errors: 0, locationUpdates: 0, locationReads: 0 };
@@ -306,6 +317,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       sendJson(response, 400, { error: "invalid_request" });
       return;
     }
+    try { decodeURIComponent(rawTarget); } catch {
+      sendJson(response, 400, { error: "invalid_request" });
+      return;
+    }
     let url: URL;
     try {
       url = new URL(request.url ?? "/", "http://localhost");
@@ -315,6 +330,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     }
     const headOnly = request.method === "HEAD";
     const method = headOnly ? "GET" : (request.method ?? "GET");
+    const hasBody = Number(request.headers["content-length"] ?? 0) > 0 || request.headers["transfer-encoding"] !== undefined;
+    if (hasBody && (method === "DELETE" || url.pathname.endsWith("/api-key/rotate"))) {
+      sendJson(response, 400, { error: "invalid_request" });
+      return;
+    }
     if (headOnly) {
       const originalEnd = response.end.bind(response);
       response.end = ((chunk?: unknown) => originalEnd()) as typeof response.end;
@@ -600,7 +620,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
               : null;
         }
         if (!precision) {
-          audit(device.id, "location_read_denied", viewerId);
+          audit(device.id, "location_read_denied", null);
           sendJson(response, 403, { error: "location_not_shared" });
           return;
         }
@@ -748,9 +768,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const activeShareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ? AND viewer_id <> ? AND revoked_at IS NULL AND expires_at > ?").get(device.id, viewerId, now().toISOString()) as { c: number }).c;
         if (activeShareCount >= 1000) { sendJson(response, 409, { error: "too_many_shares" }); return; }
         tx(() => {
-          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 100)")
+          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL ORDER BY rowid DESC LIMIT 100)")
             .run(device.id, device.id);
-          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? ORDER BY created_at DESC, id DESC LIMIT 100)")
+          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? ORDER BY rowid DESC LIMIT 100)")
             .run(device.id, now().toISOString(), device.id, now().toISOString());
           // The newest share for a viewer governs, so supersede the old ones
           // visibly instead of leaving them listed active but unusable.
@@ -1052,6 +1072,10 @@ const webUi = `<!doctype html>
       } catch (error) {
         device = undefined;
         lastShare = undefined;
+        document.querySelector('#shareList').innerHTML = '';
+        document.querySelector('#viewDeviceId').value = '';
+        document.querySelector('#viewViewerId').value = '';
+        document.querySelector('#viewToken').value = '';
         throw new Error('Restore failed: ' + error.message + ' No device is active now.');
       }
       device = { id, apiKey };
@@ -1119,7 +1143,7 @@ const webUi = `<!doctype html>
       show('Shares listed above. Each active share has its own revoke button.');
     }));
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
+      if (event.key !== 'Enter' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.target.tagName !== 'INPUT') return;
       const byField = { savedDeviceId: '#restoreButton', savedApiKey: '#restoreButton', ownerId: '#registerButton', deviceName: '#registerButton', latitude: '#shareButton', longitude: '#shareButton', viewerId: '#shareButton', viewDeviceId: '#viewButton', viewViewerId: '#viewButton', viewToken: '#viewButton' };
       const button = document.querySelector(byField[event.target.id] || 'button');
       if (button) { event.preventDefault(); button.click(); }
@@ -1147,6 +1171,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(JSON.stringify({ service: "beaconlab", status: "startup_failed", message: error instanceof Error ? error.message : String(error) }));
     process.exit(1);
   }
+  server.on("error", (error) => {
+    console.error(JSON.stringify({ service: "beaconlab", status: "listen_failed", message: error.message }));
+    process.exit(1);
+  });
   server.listen(port, process.env.HOST, () => {
     const address = server.address();
     console.log(JSON.stringify({ service: "beaconlab", status: "listening", port: typeof address === "object" && address ? address.port : port }));
@@ -1154,7 +1182,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
       server.close(() => { db.close(); process.exit(0); });
-      setTimeout(() => { try { db.close(); } catch { /* already closed */ } process.exit(1); }, 5_000).unref();
+      setTimeout(() => { try { db.close(); } catch { /* already closed */ } process.exit(0); }, 25_000).unref();
     });
   }
 }

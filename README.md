@@ -110,6 +110,8 @@ Configuration is through environment variables, or a local `.env` file copied fr
 
 The GPS simulator prints seed-deterministic coordinates with optional faults (`FAULT` one of `none`, `drift`, `jump`, `stale`, `inaccurate`; `SEED` any integer, `COUNT` 0 to 10000): `SEED=7 COUNT=20 FAULT=jump npm run simulate:gps`. Timestamps start at the current time, and fixes are spaced 10 seconds apart, so large counts run into the future.
 
+Requests are rate limited to 300 per minute per IP per route (`/health` and `/ready` are exempt). Retention caps keep the newest 1000 history entries, 1000 genuine audit events, 100 read or denied audit events, and 100 revoked or expired shares per device; creating a share for a viewer supersedes that viewer's earlier shares. Registration, rename, location updates and reads, denied reads, share creation and revocation, key rotation, export, history and geofence reads, and deletions are audited.
+
 The API tests inject a controllable clock, so expiry behavior is verified without sleeping or depending on wall-clock timing. Each test server uses an in-memory SQLite database and an ephemeral port.
 
 ## Containers and Kubernetes
