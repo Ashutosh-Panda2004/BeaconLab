@@ -570,3 +570,28 @@ test("strict calendar dates, control characters, pagination and future lockout",
     assert.ok(auditPage.body.total > 1);
   } finally { await app.close(); }
 });
+
+test("slow share creation cannot outlive key rotation", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    const h = { "x-api-key": reg.body.apiKey as string };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    const body = JSON.stringify({ viewerId: "fam", precision: "exact", expiresInMinutes: 60 });
+    const url = new URL(`${app.baseUrl}/api/devices/${reg.body.id}/shares`);
+    const { request } = await import("node:http");
+    const slow = new Promise<{ status: number }>((resolve, reject) => {
+      const req = request({ hostname: url.hostname, port: url.port, path: url.pathname, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), "x-api-key": reg.body.apiKey } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+      });
+      req.on("error", reject);
+      req.write(body.slice(0, 10));
+      setTimeout(() => {
+        void jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/api-key/rotate`, { method: "POST", headers: h })
+          .then(() => req.end(body.slice(10)));
+      }, 50);
+    });
+    assert.equal((await slow).status, 401);
+  } finally { await app.close(); }
+});

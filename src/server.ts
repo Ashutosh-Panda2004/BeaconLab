@@ -28,6 +28,7 @@ interface DeviceRow {
   name: string;
   api_key_hash: string;
   created_at: string;
+  shares_invalidated_at: string | null;
 }
 
 interface LocationRow {
@@ -168,6 +169,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     );
   `);
 
+  const deviceColumns = db.prepare("PRAGMA table_info(devices)").all() as Array<{ name: string }>;
+  if (!deviceColumns.some((c) => c.name === "shares_invalidated_at")) {
+    db.exec("ALTER TABLE devices ADD COLUMN shares_invalidated_at TEXT");
+  }
   const shareColumns = db.prepare("PRAGMA table_info(shares)").all() as Array<{ name: string }>;
   if (!shareColumns.some((c) => c.name === "token_hash")) {
     db.exec("ALTER TABLE shares ADD COLUMN token_hash TEXT");
@@ -189,12 +194,28 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     }
   };
 
+  const tx = <T,>(fn: () => T): T => {
+    db.exec("BEGIN");
+    try { const result = fn(); db.exec("COMMIT"); return result; }
+    catch (error) { db.exec("ROLLBACK"); throw error; }
+  };
+
   const getDevice = (id: string): DeviceRow | undefined =>
     db.prepare("SELECT * FROM devices WHERE id = ?").get(id) as DeviceRow | undefined;
 
   const isOwner = (request: IncomingMessage, device: DeviceRow): boolean => {
     const apiKey = request.headers["x-api-key"];
     return typeof apiKey === "string" && apiKeyMatches(apiKey, device.api_key_hash);
+  };
+
+  // Authorization is checked before the body is read, so a slow body could
+  // otherwise outlive a rotation, deletion or share invalidation that
+  // happened while it was in flight. Re-verify against fresh state.
+  const reverifyOwner = (request: IncomingMessage, deviceId: string, authCheckedAt: Date): DeviceRow | null => {
+    const fresh = getDevice(deviceId);
+    if (!fresh || !isOwner(request, fresh)) return null;
+    if (fresh.shares_invalidated_at && new Date(fresh.shares_invalidated_at).getTime() > authCheckedAt.getTime()) return null;
+    return fresh;
   };
 
   const server = createServer(async (request, response) => {
@@ -321,11 +342,14 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(deviceMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const authCheckedAt = now();
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["name"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const name = requiredString(body, "name");
         if (!name) { sendJson(response, 400, { error: "name is required" }); return; }
-        db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
+        const renamed = db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
+        if (renamed.changes === 0) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         audit(device.id, "device_renamed", device.owner_id);
         sendJson(response, 200, { id: device.id, ownerId: device.owner_id, name });
         return;
@@ -348,9 +372,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const apiKey = randomBytes(24).toString("base64url");
-        db.prepare("UPDATE devices SET api_key_hash = ? WHERE id = ?").run(hashApiKey(apiKey), device.id);
-        // Rotation is the compromise response, so outstanding share tokens die with the old key.
-        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
+        tx(() => {
+          db.prepare("UPDATE devices SET api_key_hash = ?, shares_invalidated_at = ? WHERE id = ?").run(hashApiKey(apiKey), now().toISOString(), device.id);
+          // Rotation is the compromise response, so outstanding share tokens die with the old key.
+          db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
+        });
         audit(device.id, "api_key_rotated", device.owner_id);
         sendJson(response, 200, { id: device.id, apiKey });
         return;
@@ -407,7 +433,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
+        const authCheckedAt = now();
         const parsed = parseLocationInput(await readJson(request), now());
+        if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!parsed.ok) {
           sendJson(response, 400, { error: parsed.error });
           return;
@@ -514,6 +542,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         // Deleting the location ends sharing too; an old token must not
         // silently revive when a new fix is published later.
         db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
+        db.prepare("UPDATE devices SET shares_invalidated_at = ? WHERE id = ?").run(now().toISOString(), device.id);
         audit(device.id, "location_deleted", device.owner_id);
         sendJson(response, 200, { deleted: result.changes > 0 || historyResult.changes > 0 });
         return;
@@ -542,7 +571,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(geofenceMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
+        const authCheckedAt = now();
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["latitude", "longitude", "radiusMeters"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const { latitude, longitude, radiusMeters } = body;
         if (
@@ -583,7 +614,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
+        const authCheckedAt = now();
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["viewerId", "precision", "expiresInMinutes"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const viewerId = requiredId(body, "viewerId");
         const precision = body.precision === undefined ? "coarse" : body.precision;
