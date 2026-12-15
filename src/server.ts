@@ -333,6 +333,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const apiKey = randomBytes(24).toString("base64url");
         db.prepare("UPDATE devices SET api_key_hash = ? WHERE id = ?").run(hashApiKey(apiKey), device.id);
+        // Rotation is the compromise response, so outstanding share tokens die with the old key.
+        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
         audit(device.id, "api_key_rotated", device.owner_id);
         sendJson(response, 200, { id: device.id, apiKey });
         return;
@@ -487,6 +489,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
         const historyResult = db.prepare("DELETE FROM location_history WHERE device_id = ?").run(device.id);
+        // Deleting the location ends sharing too; an old token must not
+        // silently revive when a new fix is published later.
+        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
         audit(device.id, "location_deleted", device.owner_id);
         sendJson(response, 200, { deleted: result.changes > 0 || historyResult.changes > 0 });
         return;
@@ -583,6 +588,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const shareToken = randomBytes(24).toString("base64url");
         const createdAt = now();
         const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
+        // The newest share for a viewer governs, so supersede the old ones
+        // visibly instead of leaving them listed active but unusable.
+        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND viewer_id = ? AND revoked_at IS NULL").run(createdAt.toISOString(), device.id, viewerId);
         db.prepare(
           `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at, token_hash)
            VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
