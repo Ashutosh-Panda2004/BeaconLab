@@ -679,7 +679,7 @@ const webUi = `<!doctype html>
     const result = document.querySelector('#result');
     const show = (value) => { result.textContent = JSON.stringify(value, null, 2); };
     async function call(path, options = {}) {
-      const response = await fetch(path, { headers: { 'content-type': 'application/json', ...(options.headers || {}) }, ...options });
+      const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || response.statusText);
       return body;
