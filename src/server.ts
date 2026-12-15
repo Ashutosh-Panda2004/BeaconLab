@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import {
@@ -169,6 +170,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     PRAGMA journal_mode = WAL;
     PRAGMA secure_delete = ON;
     PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
       owner_id TEXT NOT NULL,
@@ -223,17 +225,23 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
   if (!shareColumns.some((c) => c.name === "token_hash")) {
     db.exec("ALTER TABLE shares ADD COLUMN token_hash TEXT");
   }
+  db.exec("UPDATE shares SET revoked_at = created_at WHERE token_hash IS NULL AND revoked_at IS NULL");
 
+  const requestContext = new AsyncLocalStorage<{ headOnly: boolean }>();
   const audit = (deviceId: string | null, eventType: string, actorId: string | null): void => {
+    if (requestContext.getStore()?.headOnly) return;
     db.prepare(
       "INSERT INTO audit_events(device_id, event_type, actor_id, created_at) VALUES (?, ?, ?, ?)",
     ).run(deviceId, eventType, actorId, now().toISOString());
     if (deviceId) {
       // Denied unauthenticated traffic gets its own small retention bucket so
       // it can never evict genuine audit history.
-      const denied = eventType.endsWith("_denied");
-      const cap = denied ? 100 : 1000;
-      const filter = denied ? "substr(event_type, -7) = '_denied'" : "substr(event_type, -7) <> '_denied'";
+      const category = eventType.endsWith("_denied") ? "denied"
+        : ["location_read", "history_read", "geofence_evaluated", "data_exported"].includes(eventType) ? "read" : "genuine";
+      const cap = category === "genuine" ? 1000 : 100;
+      const filter = category === "denied" ? "substr(event_type, -7) = '_denied'"
+        : category === "read" ? "event_type IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported')"
+        : "substr(event_type, -7) <> '_denied' AND event_type NOT IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported')";
       db.prepare(
         `DELETE FROM audit_events WHERE device_id = ? AND ${filter} AND id NOT IN (SELECT id FROM audit_events WHERE device_id = ? AND ${filter} ORDER BY id DESC LIMIT ${cap})`,
       ).run(deviceId, deviceId);
@@ -276,7 +284,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     return fresh;
   };
 
-  const server = createServer(async (request, response) => {
+  const server = createServer((request, response) => requestContext.run({ headOnly: request.method === "HEAD" }, () => handleRequest(request, response)));
+  const handleRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     metrics.requests += 1;
     const incomingId = request.headers["x-request-id"];
     const requestId =
@@ -407,10 +416,12 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const id = randomUUID();
         const apiKey = randomBytes(24).toString("base64url");
         const createdAt = now().toISOString();
-        db.prepare(
-          "INSERT INTO devices(id, owner_id, name, api_key_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-        ).run(id, ownerId, name, hashApiKey(apiKey), createdAt);
-        audit(id, "device_registered", ownerId);
+        tx(() => {
+  db.prepare(
+            "INSERT INTO devices(id, owner_id, name, api_key_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+          ).run(id, ownerId, name, hashApiKey(apiKey), createdAt);
+          audit(id, "device_registered", ownerId);
+        });
         sendJson(response, 201, { id, ownerId, name, apiKey, createdAt });
         return;
       }
@@ -437,8 +448,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(deviceMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        db.prepare("DELETE FROM devices WHERE id = ?").run(device.id);
-        db.prepare("DELETE FROM audit_events WHERE device_id = ?").run(device.id);
+        tx(() => {
+  db.prepare("DELETE FROM devices WHERE id = ?").run(device.id);
+          db.prepare("DELETE FROM audit_events WHERE device_id = ?").run(device.id);
+        });
         try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* in-memory databases have no WAL */ }
         sendJson(response, 200, { deleted: true });
         return;
@@ -526,29 +539,31 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 409, { error: "stale_location" });
           return;
         }
-        db.prepare(
-          `INSERT INTO locations(device_id, latitude, longitude, accuracy_meters, recorded_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(device_id) DO UPDATE SET
-             latitude = excluded.latitude,
-             longitude = excluded.longitude,
-             accuracy_meters = excluded.accuracy_meters,
-             recorded_at = excluded.recorded_at`,
-        ).run(
-          device.id,
-          parsed.value.latitude,
-          parsed.value.longitude,
-          parsed.value.accuracyMeters,
-          parsed.value.recordedAt,
-        );
-        db.prepare(
-          "INSERT INTO location_history(device_id, latitude, longitude, accuracy_meters, recorded_at) VALUES (?, ?, ?, ?, ?)",
-        ).run(device.id, parsed.value.latitude, parsed.value.longitude, parsed.value.accuracyMeters, parsed.value.recordedAt);
-        db.prepare(
-          "DELETE FROM location_history WHERE device_id = ? AND id NOT IN (SELECT id FROM location_history WHERE device_id = ? ORDER BY id DESC LIMIT 1000)",
-        ).run(device.id, device.id);
-        metrics.locationUpdates += 1;
-        audit(device.id, "location_updated", device.owner_id);
+        tx(() => {
+  db.prepare(
+            `INSERT INTO locations(device_id, latitude, longitude, accuracy_meters, recorded_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(device_id) DO UPDATE SET
+               latitude = excluded.latitude,
+               longitude = excluded.longitude,
+               accuracy_meters = excluded.accuracy_meters,
+               recorded_at = excluded.recorded_at`,
+          ).run(
+            device.id,
+            parsed.value.latitude,
+            parsed.value.longitude,
+            parsed.value.accuracyMeters,
+            parsed.value.recordedAt,
+          );
+          db.prepare(
+            "INSERT INTO location_history(device_id, latitude, longitude, accuracy_meters, recorded_at) VALUES (?, ?, ?, ?, ?)",
+          ).run(device.id, parsed.value.latitude, parsed.value.longitude, parsed.value.accuracyMeters, parsed.value.recordedAt);
+          db.prepare(
+            "DELETE FROM location_history WHERE device_id = ? AND id NOT IN (SELECT id FROM location_history WHERE device_id = ? ORDER BY id DESC LIMIT 1000)",
+          ).run(device.id, device.id);
+          metrics.locationUpdates += 1;
+          audit(device.id, "location_updated", device.owner_id);
+        });
         sendJson(response, 202, { accepted: true, recordedAt: parsed.value.recordedAt });
         return;
       }
@@ -615,13 +630,17 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(locationMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
-        const historyResult = db.prepare("DELETE FROM location_history WHERE device_id = ?").run(device.id);
-        // Deleting the location ends sharing too; an old token must not
-        // silently revive when a new fix is published later.
-        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
-        db.prepare("UPDATE devices SET shares_invalidated_at = ? WHERE id = ?").run(now().toISOString(), device.id);
-        audit(device.id, "location_deleted", device.owner_id);
+        const { result, historyResult } = tx(() => {
+          const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
+          const historyResult = db.prepare("DELETE FROM location_history WHERE device_id = ?").run(device.id);
+          // Deleting the location ends sharing too; an old token must not
+          // silently revive when a new fix is published later.
+          db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
+          db.prepare("UPDATE devices SET shares_invalidated_at = ? WHERE id = ?").run(now().toISOString(), device.id);
+          audit(device.id, "location_deleted", device.owner_id);
+          return { result, historyResult };
+        });
+        try { db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get(); } catch { /* best effort */ }
         sendJson(response, 200, { deleted: result.changes > 0 || historyResult.changes > 0 });
         return;
       }
@@ -719,22 +738,24 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 400, { error: "exact shares cannot exceed 1440 minutes" });
           return;
         }
-        db.prepare("DELETE FROM shares WHERE device_id = ? AND (revoked_at IS NOT NULL OR expires_at <= ?) AND created_at < ?")
-          .run(device.id, now().toISOString(), new Date(now().getTime() - 30 * 24 * 60 * 60_000).toISOString());
-        const shareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ?").get(device.id) as { c: number }).c;
-        if (shareCount >= 1000) { sendJson(response, 409, { error: "too_many_shares" }); return; }
         const id = randomUUID();
         const shareToken = randomBytes(24).toString("base64url");
         const createdAt = now();
         const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
-        // The newest share for a viewer governs, so supersede the old ones
-        // visibly instead of leaving them listed active but unusable.
-        db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND viewer_id = ? AND revoked_at IS NULL").run(createdAt.toISOString(), device.id, viewerId);
-        db.prepare(
-          `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at, token_hash)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
-        ).run(id, device.id, viewerId, precision, expiresAt.toISOString(), createdAt.toISOString(), hashApiKey(shareToken));
-        audit(device.id, "share_created", device.owner_id);
+        const activeShareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at > ?").get(device.id, now().toISOString()) as { c: number }).c;
+        if (activeShareCount >= 1000) { sendJson(response, 409, { error: "too_many_shares" }); return; }
+        tx(() => {
+          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 100)")
+            .run(device.id, device.id);
+          // The newest share for a viewer governs, so supersede the old ones
+          // visibly instead of leaving them listed active but unusable.
+          db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND viewer_id = ? AND revoked_at IS NULL").run(createdAt.toISOString(), device.id, viewerId);
+          db.prepare(
+            `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at, token_hash)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+          ).run(id, device.id, viewerId, precision, expiresAt.toISOString(), createdAt.toISOString(), hashApiKey(shareToken));
+          audit(device.id, "share_created", device.owner_id);
+        });
         sendJson(response, 201, {
           id,
           deviceId: device.id,
@@ -794,6 +815,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "internal_error";
+      if (message === "aborted" || message === "ECONNRESET") { response.destroy(); return; }
       const known = message === "request body too large" || message === "unsupported media type" ||
         message === "JSON object body is required" || error instanceof SyntaxError;
       const status =
@@ -803,7 +825,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         error: status === 400 ? "invalid_request" : status === 500 ? "internal_error" : message.replaceAll(" ", "_"),
       });
     }
-  });
+  };
 
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
