@@ -273,7 +273,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (method === "GET" && url.pathname === "/metrics") {
         const token = options.metricsToken ?? process.env.METRICS_TOKEN;
-        if (token && !(typeof request.headers["x-metrics-token"] === "string" && apiKeyMatches(request.headers["x-metrics-token"], hashApiKey(token)))) {
+        const remote = request.socket.remoteAddress ?? "";
+        const loopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+        // Counters reveal when devices publish and are read, so without a
+        // configured token only loopback callers may see them.
+        if ((token && !(typeof request.headers["x-metrics-token"] === "string" && apiKeyMatches(request.headers["x-metrics-token"], hashApiKey(token)))) || (!token && !loopback)) {
           sendJson(response, 401, { error: "metrics_unauthorized" });
           return;
         }
@@ -304,7 +308,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const deviceMatch = url.pathname.match(/^\/api\/devices\/([^/]+)$/);
       if (deviceMatch && method === "PATCH") {
         const device = getDevice(decodeURIComponent(deviceMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const body = (await readJson(request)) as Record<string, unknown>;
         if (unknownField(body, ["name"])) { sendJson(response, 400, { error: "unknown field" }); return; }
@@ -318,7 +322,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (deviceMatch && method === "DELETE") {
         const device = getDevice(decodeURIComponent(deviceMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         db.prepare("DELETE FROM devices WHERE id = ?").run(device.id);
         db.prepare("DELETE FROM audit_events WHERE device_id = ?").run(device.id);
@@ -329,7 +333,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const rotateMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/api-key\/rotate$/);
       if (rotateMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(rotateMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const apiKey = randomBytes(24).toString("base64url");
         db.prepare("UPDATE devices SET api_key_hash = ? WHERE id = ?").run(hashApiKey(apiKey), device.id);
@@ -343,7 +347,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const auditMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/audit$/);
       if (auditMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(auditMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
@@ -357,7 +361,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const exportMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/export$/);
       if (exportMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(exportMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         audit(device.id, "data_exported", device.owner_id);
         const loc = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE device_id = ?").get(device.id) as { latitude: number; longitude: number; accuracy_meters: number; recorded_at: string } | undefined;
@@ -379,7 +383,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (locationMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(locationMatch[1]));
         if (!device) {
-          sendJson(response, 404, { error: "device_not_found" });
+          sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
         if (!isOwner(request, device)) {
@@ -429,7 +433,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (locationMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(locationMatch[1]));
         if (!device) {
-          sendJson(response, 404, { error: "device_not_found" });
+          sendJson(response, 403, { error: "location_not_shared" });
           return;
         }
         const ownerRead = isOwner(request, device);
@@ -485,7 +489,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (locationMatch && method === "DELETE") {
         const device = getDevice(decodeURIComponent(locationMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const result = db.prepare("DELETE FROM locations WHERE device_id = ?").run(device.id);
         const historyResult = db.prepare("DELETE FROM location_history WHERE device_id = ?").run(device.id);
@@ -500,7 +504,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const historyMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/location\/history$/);
       if (historyMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(historyMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 50;
@@ -515,7 +519,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const geofenceMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/geofence\/evaluate$/);
       if (geofenceMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(geofenceMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const body = (await readJson(request)) as Record<string, unknown>;
         if (unknownField(body, ["latitude", "longitude", "radiusMeters"])) { sendJson(response, 400, { error: "unknown field" }); return; }
@@ -536,7 +540,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       const sharesMatch = url.pathname.match(/^\/api\/devices\/([^/]+)\/shares$/);
       if (sharesMatch && method === "GET") {
         const device = getDevice(decodeURIComponent(sharesMatch[1]));
-        if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
+        if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rows = db.prepare("SELECT * FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id) as unknown as ShareRow[];
         sendJson(response, 200, { shares: rows.map((share) => ({
@@ -550,7 +554,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (sharesMatch && method === "POST") {
         const device = getDevice(decodeURIComponent(sharesMatch[1]));
         if (!device) {
-          sendJson(response, 404, { error: "device_not_found" });
+          sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
         if (!isOwner(request, device)) {
@@ -611,7 +615,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (revokeMatch && method === "DELETE") {
         const device = getDevice(decodeURIComponent(revokeMatch[1]));
         if (!device) {
-          sendJson(response, 404, { error: "device_not_found" });
+          sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
         if (!isOwner(request, device)) {

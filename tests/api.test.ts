@@ -154,8 +154,8 @@ test("validation and not-found contracts stay stable", async () => {
   const app = await startTestServer();
   try {
     const missing = await jsonRequest(app.baseUrl, "/api/devices/not-real/location");
-    assert.equal(missing.status, 404);
-    assert.deepEqual(missing.body, { error: "device_not_found" });
+    assert.equal(missing.status, 403);
+    assert.deepEqual(missing.body, { error: "location_not_shared" });
 
     const invalidDevice = await jsonRequest(app.baseUrl, "/api/devices", {
       method: "POST",
@@ -271,7 +271,7 @@ test("deleting a device removes its location and shares", async () => {
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v" }) });
     assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}`, { method: "DELETE", headers: h })).status, 200);
-    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`)).status, 404);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`)).status, 403);
   } finally { await app.close(); }
 });
 
@@ -531,5 +531,18 @@ test("share lifecycle: supersede, location delete and key rotation revoke tokens
     await jsonRequest(app.baseUrl, `/api/devices/${id}/api-key/rotate`, { method: "POST", headers: h });
     const afterRotate = await jsonRequest(app.baseUrl, `/api/devices/${id}/location?viewerId=fam`, { headers: { "x-share-token": third.body.shareToken } });
     assert.equal(afterRotate.status, 403);
+  } finally { await app.close(); }
+});
+
+test("device existence is not confirmable before authentication", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    for (const path of ["export", "audit", "shares", "location/history"]) {
+      const real = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/${path}`);
+      const fake = await jsonRequest(app.baseUrl, `/api/devices/00000000-0000-4000-8000-000000000000/${path}`);
+      assert.equal(real.status, fake.status, path);
+      assert.deepEqual(real.body, fake.body, path);
+    }
   } finally { await app.close(); }
 });
