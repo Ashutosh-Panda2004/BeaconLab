@@ -202,9 +202,10 @@ test("revoking the newest share does not fall back to an older share", async () 
 test("rate limited responses carry retry headers", async () => {
   const app = await startTestServer(2);
   try {
-    await fetch(`${app.baseUrl}/health`);
-    await fetch(`${app.baseUrl}/health`);
-    const limited = await fetch(`${app.baseUrl}/health`);
+    await fetch(`${app.baseUrl}/metrics`);
+    await fetch(`${app.baseUrl}/metrics`);
+    const limited = await fetch(`${app.baseUrl}/metrics`);
+    assert.equal((await fetch(`${app.baseUrl}/health`)).status, 200);
     assert.equal(limited.status, 429);
     assert.equal(limited.headers.get("x-ratelimit-limit"), "2");
     assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
