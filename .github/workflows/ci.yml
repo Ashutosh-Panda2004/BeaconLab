@@ -1,5 +1,9 @@
 name: CI
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -11,6 +15,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +45,19 @@ jobs:
 
   container:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build container
         run: docker build -t beaconlab:ci .
+      - name: Run container and check health
+        run: |
+          docker run -d --name beaconlab-ci -p 3000:3000 beaconlab:ci
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:3000/health && break || sleep 1; done
+          curl -fs http://127.0.0.1:3000/ready
+          docker rm -f beaconlab-ci
+      - name: Validate compose and k8s manifests
+        run: |
+          docker compose config -q
+          python3 -m pip install --quiet pyyaml
+          python3 -c "import yaml; list(yaml.safe_load_all(open('k8s/beaconlab.yaml')))"

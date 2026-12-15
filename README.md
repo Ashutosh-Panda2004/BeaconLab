@@ -36,7 +36,7 @@ flowchart LR
 2. Location reads require either the owner key or an active share capability token, shown once at share creation and stored only as a hash. Knowing a viewer ID alone is not enough.
 3. Coarse shares round coordinates to two decimal places, roughly 1.1 km at the equator.
 4. Shares have explicit expiry times and can be revoked.
-5. Stale location writes are rejected so an old update cannot overwrite a newer one.
+5. Stale location writes are rejected so an old update cannot overwrite a newer one. The one exception: a current fix may replace a future-dated fix, so a corrected device clock is not locked out.
 6. Registration, updates, reads, denied reads, share creation, and revocation are audited.
 
 ## API
@@ -54,9 +54,9 @@ flowchart LR
 | `GET` | `/openapi.json` | OpenAPI document |
 | `PATCH` | `/api/devices/:id` | Rename a device (owner key) |
 | `DELETE` | `/api/devices/:id` | Delete a device and its data (owner key) |
-| `POST` | `/api/devices/:id/api-key/rotate` | Rotate the API key (owner key) |
+| `POST` | `/api/devices/:id/api-key/rotate` | Rotate the API key and revoke all shares (owner key) |
 | `GET` | `/api/devices/:id/shares` | List shares (owner key) |
-| `DELETE` | `/api/devices/:id/location` | Delete location and history (owner key) |
+| `DELETE` | `/api/devices/:id/location` | Delete location and history and revoke all shares (owner key) |
 | `GET` | `/api/devices/:id/location/history` | Location history (owner key) |
 | `POST` | `/api/devices/:id/geofence/evaluate` | Geofence check (owner key) |
 | `GET` | `/api/devices/:id/export` | Export owner data (owner key) |
@@ -89,7 +89,7 @@ Open `http://127.0.0.1:3000`.
 npm test
 
 # Browser tests
-npx playwright install chromium
+npx playwright install --with-deps chromium
 npm run test:e2e
 
 # Full suite
@@ -99,7 +99,7 @@ npm run test:all
 BASE_URL=http://127.0.0.1:3000 npm run load:smoke
 ```
 
-Configuration is through environment variables, or a local `.env` file copied from `.env.example`:
+Configuration is through environment variables, or a local `.env` file copied from `.env.example` (loaded by `npm start`; containers take variables from their own environment). Back up the database with the SQLite backup API or copy the `-wal` and `-shm` files alongside the `.db` file, otherwise recent writes are missing from the copy:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Configuration is through environment variables, or a local `.env` file copied fr
 | `DB_PATH` | `./beaconlab.db` | SQLite database file. Use `:memory:` for an ephemeral database. |
 | `METRICS_TOKEN` | unset | When set, `/metrics` requires it in `x-metrics-token`. When unset, `/metrics` is loopback only. |
 
-The GPS simulator prints deterministic fixes with optional faults: `SEED=7 COUNT=20 FAULT=jump npm run simulate:gps`.
+The GPS simulator prints seed-deterministic coordinates with optional faults (`FAULT` one of `none`, `drift`, `jump`, `stale`, `inaccurate`; `SEED` any integer, `COUNT` 0 to 10000): `SEED=7 COUNT=20 FAULT=jump npm run simulate:gps`. Timestamps start at the current time, and fixes are spaced 10 seconds apart, so large counts run into the future.
 
 The API tests inject a controllable clock, so expiry behavior is verified without sleeping or depending on wall-clock timing. Each test server uses an in-memory SQLite database and an ephemeral port.
 

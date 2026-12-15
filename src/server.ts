@@ -365,7 +365,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         response.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
-          "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+          "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
           "x-content-type-options": "nosniff",
           "referrer-policy": "no-referrer",
           "x-frame-options": "DENY",
@@ -834,7 +834,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
   server.maxHeadersCount = 100;
   server.on("clientError", (_error, socket) => {
     if (socket.writable) {
-      socket.end("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{\"error\":\"invalid_request\"}");
+      socket.end("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\nx-frame-options: DENY\r\ncross-origin-resource-policy: same-origin\r\nconnection: close\r\n\r\n{\"error\":\"invalid_request\"}");
     } else {
       socket.destroy();
     }
@@ -1117,7 +1117,7 @@ const webUi = `<!doctype html>
 `;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = process.env.PORT === undefined || process.env.PORT === "" ? 3000 : Number(process.env.PORT);
+  const port = process.env.PORT === undefined || process.env.PORT === "" ? 3000 : /^[0-9]+$/.test(process.env.PORT) ? Number(process.env.PORT) : Number.NaN;
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     console.error(JSON.stringify({ service: "beaconlab", status: "invalid_port", port: process.env.PORT }));
     process.exit(1);
