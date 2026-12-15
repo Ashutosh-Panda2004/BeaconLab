@@ -74,6 +74,11 @@ test("freshness reports age and staleness, bucketed when coarse", () => {
   const later = new Date("2026-12-11T01:20:30.000Z");
   assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "exact"), { ageSeconds: 1230, stale: true });
   assert.deepEqual(locationFreshness("2026-12-11T01:00:00.000Z", later, "coarse"), { ageSeconds: 0, stale: false });
+  // The coarse transition happens on the hour boundary, not at the exact
+  // recorded second, so polling cannot recover sub-hour timing.
+  const recorded = "2026-12-11T00:37:42.000Z";
+  assert.deepEqual(locationFreshness(recorded, new Date("2026-12-11T01:37:41.000Z"), "coarse"), { ageSeconds: 3600, stale: true });
+  assert.deepEqual(locationFreshness(recorded, new Date("2026-12-11T00:59:59.000Z"), "coarse"), { ageSeconds: 0, stale: false });
 });
 
 test("distanceMeters matches a known city pair", () => {
