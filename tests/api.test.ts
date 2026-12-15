@@ -429,7 +429,7 @@ test("web UI call helper keeps content-type when caller passes headers", async (
   try {
     const page = await fetch(`${app.baseUrl}/`);
     const html = await page.text();
-    assert.ok(html.includes("{ ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } }"));
+    assert.ok(html.includes("signal: AbortSignal.timeout(15000), headers: { 'content-type': 'application/json', ...(options.headers || {}) }"));
     assert.ok(!html.includes("...(options.headers || {}) }, ...options"));
   } finally { await app.close(); }
 });
