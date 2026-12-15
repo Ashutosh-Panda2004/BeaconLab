@@ -175,6 +175,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     db.prepare(
       "INSERT INTO audit_events(device_id, event_type, actor_id, created_at) VALUES (?, ?, ?, ?)",
     ).run(deviceId, eventType, actorId, now().toISOString());
+    if (deviceId) {
+      db.prepare(
+        "DELETE FROM audit_events WHERE device_id = ? AND id NOT IN (SELECT id FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT 1000)",
+      ).run(deviceId, deviceId);
+    }
   };
 
   const getDevice = (id: string): DeviceRow | undefined =>
@@ -193,21 +198,33 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         ? incomingId
         : randomUUID();
     response.setHeader("x-request-id", requestId);
-    const url = new URL(request.url ?? "/", "http://localhost");
+    response.on("finish", () => { if (response.statusCode >= 400) metrics.errors += 1; });
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", "http://localhost");
+    } catch {
+      sendJson(response, 400, { error: "invalid_request" });
+      return;
+    }
     const method = request.method ?? "GET";
 
     const currentTime = now().getTime();
-    if (buckets.size > 10_000) {
-      for (const [key, value] of buckets) if (value.resetAt <= currentTime) buckets.delete(key);
-    }
+    const probe = url.pathname === "/health" || url.pathname === "/ready";
     const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${url.pathname}`;
-    const bucket = buckets.get(bucketKey);
-    if (!bucket || bucket.resetAt <= currentTime) {
+    const bucket = probe ? undefined : buckets.get(bucketKey);
+    if (!probe && (!bucket || bucket.resetAt <= currentTime)) {
+      if (buckets.size >= 10_000) {
+        for (const [key, value] of buckets) if (value.resetAt <= currentTime) buckets.delete(key);
+        while (buckets.size >= 10_000) {
+          const oldest = buckets.keys().next().value;
+          if (oldest === undefined) break;
+          buckets.delete(oldest);
+        }
+      }
       buckets.set(bucketKey, { count: 1, resetAt: currentTime + 60_000 });
-    } else {
+    } else if (bucket) {
       bucket.count += 1;
       if (bucket.count > rateLimit) {
-        metrics.errors += 1;
         const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000));
         sendJson(response, 429, { error: "rate_limited" }, {
           "retry-after": String(retryAfter),
@@ -251,7 +268,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (method === "GET" && url.pathname === "/metrics") {
         const token = options.metricsToken ?? process.env.METRICS_TOKEN;
-        if (token && request.headers["x-metrics-token"] !== token) {
+        if (token && !(typeof request.headers["x-metrics-token"] === "string" && apiKeyMatches(request.headers["x-metrics-token"], hashApiKey(token)))) {
           sendJson(response, 401, { error: "metrics_unauthorized" });
           return;
         }
@@ -393,6 +410,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         db.prepare(
           "INSERT INTO location_history(device_id, latitude, longitude, accuracy_meters, recorded_at) VALUES (?, ?, ?, ?, ?)",
         ).run(device.id, parsed.value.latitude, parsed.value.longitude, parsed.value.accuracyMeters, parsed.value.recordedAt);
+        db.prepare(
+          "DELETE FROM location_history WHERE device_id = ? AND id NOT IN (SELECT id FROM location_history WHERE device_id = ? ORDER BY id DESC LIMIT 1000)",
+        ).run(device.id, device.id);
         metrics.locationUpdates += 1;
         audit(device.id, "location_updated", device.owner_id);
         sendJson(response, 202, { accepted: true, recordedAt: parsed.value.recordedAt });
@@ -611,7 +631,6 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       }
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
-      metrics.errors += 1;
       const message = error instanceof Error ? error.message : "internal_error";
       const status =
         message === "request body too large" ? 413 : message === "unsupported media type" ? 415 : 400;
@@ -754,8 +773,18 @@ const webUi = `<!doctype html>
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
-  const { server } = createBeaconLabServer();
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    console.error(JSON.stringify({ service: "beaconlab", status: "invalid_port", port: process.env.PORT }));
+    process.exit(1);
+  }
+  const { server, db } = createBeaconLabServer();
   server.listen(port, () => {
     console.log(JSON.stringify({ service: "beaconlab", status: "listening", port }));
   });
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      server.close(() => { db.close(); process.exit(0); });
+      setTimeout(() => process.exit(0), 5_000).unref();
+    });
+  }
 }
