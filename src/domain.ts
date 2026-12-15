@@ -117,7 +117,7 @@ export function coarseTimestamp(value: string): string {
 export function locationFreshness(recordedAt: string, now: Date, precision: Precision): { ageSeconds: number; stale: boolean } {
   const rawAge = Math.max(0, Math.floor((now.getTime() - new Date(recordedAt).getTime()) / 1000));
   const ageSeconds = precision === "coarse" ? Math.floor(rawAge / 3600) * 3600 : rawAge;
-  return { ageSeconds, stale: rawAge > 15 * 60 };
+  return { ageSeconds, stale: ageSeconds > 15 * 60 };
 }
 
 /** Great-circle distance in metres between two coordinates. */

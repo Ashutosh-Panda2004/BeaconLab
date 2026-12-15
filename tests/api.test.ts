@@ -185,7 +185,6 @@ test("revoking the newest share does not fall back to an older share", async () 
     const h = { "x-api-key": reg.body.apiKey };
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 12.97, longitude: 77.59 }) });
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "exact", expiresInMinutes: 60 }) });
-    app.advanceMinutes(1);
     const newer = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "coarse", expiresInMinutes: 60 }) });
     const before = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`);
     assert.equal(before.body.precisionApplied, "coarse");

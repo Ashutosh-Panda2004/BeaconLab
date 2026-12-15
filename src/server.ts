@@ -318,7 +318,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const location = db.prepare("SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE device_id = ?").get(device.id) as LocationRow | undefined;
-        const shares = db.prepare("SELECT id, viewer_id, precision, expires_at, revoked_at, created_at FROM shares WHERE device_id = ? ORDER BY created_at DESC").all(device.id);
+        const shares = db.prepare("SELECT id, viewer_id, precision, expires_at, revoked_at, created_at FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id);
         audit(device.id, "data_exported", device.owner_id);
         sendJson(response, 200, {
           device: { id: device.id, ownerId: device.owner_id, name: device.name, createdAt: device.created_at },
@@ -388,7 +388,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!precision && viewerId) {
           const shares = db
             .prepare(
-              "SELECT * FROM shares WHERE device_id = ? AND viewer_id = ? ORDER BY created_at DESC",
+              "SELECT * FROM shares WHERE device_id = ? AND viewer_id = ? ORDER BY created_at DESC, rowid DESC",
             )
             .all(device.id, viewerId) as unknown as ShareRow[];
           // The newest share for a viewer governs. Revoking or expiring it
@@ -477,7 +477,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(sharesMatch[1]));
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const rows = db.prepare("SELECT * FROM shares WHERE device_id = ? ORDER BY created_at DESC").all(device.id) as unknown as ShareRow[];
+        const rows = db.prepare("SELECT * FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id) as unknown as ShareRow[];
         sendJson(response, 200, { shares: rows.map((share) => ({
           id: share.id, viewerId: share.viewer_id, precision: share.precision,
           expiresAt: share.expires_at, revokedAt: share.revoked_at, createdAt: share.created_at,
