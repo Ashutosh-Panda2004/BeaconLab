@@ -100,9 +100,12 @@ test("privacy flow: register, update, coarse share, expiry, and revocation", asy
     });
     assert.equal(share.status, 201);
 
+    const noToken = await jsonRequest(app.baseUrl, `/api/devices/${deviceId}/location?viewerId=family`);
+    assert.equal(noToken.status, 403);
     const shared = await jsonRequest(
       app.baseUrl,
       `/api/devices/${deviceId}/location?viewerId=family`,
+      { headers: { "x-share-token": share.body.shareToken } },
     );
     assert.equal(shared.status, 200);
     assert.equal(shared.body.latitude, 12.97);
@@ -121,6 +124,7 @@ test("privacy flow: register, update, coarse share, expiry, and revocation", asy
     const expired = await jsonRequest(
       app.baseUrl,
       `/api/devices/${deviceId}/location?viewerId=family`,
+      { headers: { "x-share-token": share.body.shareToken } },
     );
     assert.equal(expired.status, 403);
 
@@ -138,6 +142,7 @@ test("privacy flow: register, update, coarse share, expiry, and revocation", asy
     const afterRevoke = await jsonRequest(
       app.baseUrl,
       `/api/devices/${deviceId}/location?viewerId=friend`,
+      { headers: { "x-share-token": secondShare.body.shareToken } },
     );
     assert.equal(afterRevoke.status, 403);
   } finally {
@@ -186,10 +191,10 @@ test("revoking the newest share does not fall back to an older share", async () 
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 12.97, longitude: 77.59 }) });
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "exact", expiresInMinutes: 60 }) });
     const newer = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "coarse", expiresInMinutes: 60 }) });
-    const before = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`);
+    const before = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`, { headers: { "x-share-token": newer.body.shareToken } });
     assert.equal(before.body.precisionApplied, "coarse");
     await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares/${newer.body.id}`, { method: "DELETE", headers: h });
-    const after = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`);
+    const after = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=v`, { headers: { "x-share-token": newer.body.shareToken } });
     assert.equal(after.status, 403);
   } finally { await app.close(); }
 });
