@@ -67,7 +67,48 @@ function sendJson(response: ServerResponse, status: number, body: unknown, extra
   response.end(payload);
 }
 
+function hasDuplicateTopLevelKeys(text: string): boolean {
+  const seen = new Set<string>();
+  let depth = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let raw = "";
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === "\\") { raw += text[j] + (text[j + 1] ?? ""); j += 2; }
+        else { raw += text[j]; j += 1; }
+      }
+      if (depth === 1) {
+        let k = j + 1;
+        while (k < text.length && /\s/.test(text[k])) k += 1;
+        if (text[k] === ":") {
+          let key: string;
+          try { key = JSON.parse('"' + raw + '"') as string; } catch { key = raw; }
+          if (seen.has(key)) return true;
+          seen.add(key);
+        }
+      }
+      i = j + 1;
+      continue;
+    }
+    if (ch === "{" || ch === "[") depth += 1;
+    if (ch === "}" || ch === "]") depth -= 1;
+    i += 1;
+  }
+  return false;
+}
+
 async function readJson(request: IncomingMessage): Promise<unknown> {
+  const contentType = request.headers["content-type"] ?? "";
+  const [mediaType, ...params] = contentType.split(";").map((part) => part.trim().toLowerCase());
+  const charset = params.find((part) => part.startsWith("charset="))?.slice("charset=".length).replace(/^"|"$/g, "");
+  const encoding = request.headers["content-encoding"]?.trim().toLowerCase();
+  if (mediaType !== "application/json" || (charset !== undefined && charset !== "utf-8" && charset !== "utf8") ||
+      (encoding !== undefined && encoding !== "identity")) {
+    throw new Error("unsupported media type");
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -81,11 +122,11 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   if (chunks.length === 0) {
     return {};
   }
-  const mediaType = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-  if (mediaType !== "application/json") {
-    throw new Error("unsupported media type");
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (hasDuplicateTopLevelKeys(text)) {
+    throw new Error("JSON object body is required");
   }
-  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  const parsed = JSON.parse(text) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("JSON object body is required");
   }
@@ -99,9 +140,13 @@ function requiredId(body: Record<string, unknown>, field: string): string | null
 
 function requiredString(body: Record<string, unknown>, field: string): string | null {
   const value = body[field];
-  return typeof value === "string" && value.trim().length > 0 && value.length <= 120 &&
-      !/[\u0000-\u001f\u007f]/.test(value)
-    ? value.trim()
+  if (typeof value !== "string") return null;
+  const normalized = value.normalize("NFC");
+  const hasLoneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(normalized);
+  return normalized.trim().length > 0 && normalized.trim().length <= 120 &&
+      !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/.test(normalized) &&
+      !hasLoneSurrogate
+    ? normalized.trim()
     : null;
 }
 
@@ -201,6 +246,18 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     catch (error) { db.exec("ROLLBACK"); throw error; }
   };
 
+  const pageParams = (url: URL, maxLimit: number): { limit: number; offset: number } | null => {
+    if (url.searchParams.getAll("limit").length > 1 || url.searchParams.getAll("offset").length > 1) return null;
+    const rawLimit = url.searchParams.get("limit");
+    const rawOffset = url.searchParams.get("offset");
+    if (rawLimit !== null && !/^[0-9]+$/.test(rawLimit)) return null;
+    if (rawOffset !== null && !/^[0-9]+$/.test(rawOffset)) return null;
+    return {
+      limit: Math.min(maxLimit, Math.max(1, rawLimit === null ? 50 : Number(rawLimit))),
+      offset: Math.min(100_000, rawOffset === null ? 0 : Number(rawOffset)),
+    };
+  };
+
   const getDevice = (id: string): DeviceRow | undefined =>
     db.prepare("SELECT * FROM devices WHERE id = ?").get(id) as DeviceRow | undefined;
 
@@ -228,6 +285,18 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         : randomUUID();
     response.setHeader("x-request-id", requestId);
     response.on("finish", () => { if (response.statusCode >= 400) metrics.errors += 1; });
+    const rawTarget = request.url ?? "/";
+    if (!rawTarget.startsWith("/") || rawTarget.startsWith("//") || rawTarget.includes("\\") ||
+        rawTarget.includes("#") || /(^|\/)\.\.?($|\/|\?)/.test(rawTarget) || /%2e/i.test(rawTarget)) {
+      sendJson(response, 400, { error: "invalid_request" });
+      return;
+    }
+    const singletonHeaders = ["content-type", "x-api-key", "x-share-token", "x-metrics-token"];
+    const rawHeaderNames = request.rawHeaders.filter((_, i) => i % 2 === 0).map((h) => h.toLowerCase());
+    if (singletonHeaders.some((h) => rawHeaderNames.filter((n) => n === h).length > 1)) {
+      sendJson(response, 400, { error: "invalid_request" });
+      return;
+    }
     let url: URL;
     try {
       url = new URL(request.url ?? "/", "http://localhost");
@@ -235,7 +304,12 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       sendJson(response, 400, { error: "invalid_request" });
       return;
     }
-    const method = request.method ?? "GET";
+    const headOnly = request.method === "HEAD";
+    const method = headOnly ? "GET" : (request.method ?? "GET");
+    if (headOnly) {
+      const originalEnd = response.end.bind(response);
+      response.end = ((chunk?: unknown) => originalEnd()) as typeof response.end;
+    }
 
     const currentTime = now().getTime();
     const probe = url.pathname === "/health" || url.pathname === "/ready";
@@ -391,10 +465,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(auditMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const rawLimit = Number(url.searchParams.get("limit") ?? 50);
-        const limit = Number.isInteger(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
-        const rawOffset = Number(url.searchParams.get("offset") ?? 0);
-        const offset = Number.isInteger(rawOffset) ? Math.min(100_000, Math.max(0, rawOffset)) : 0;
+        const page = pageParams(url, 200);
+        if (!page) { sendJson(response, 400, { error: "invalid_request" }); return; }
+        const { limit, offset } = page;
         const total = (db.prepare("SELECT COUNT(*) AS c FROM audit_events WHERE device_id = ?").get(device.id) as { c: number }).c;
         const rows = db.prepare(
           "SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
@@ -488,7 +561,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         }
         const ownerRead = isOwner(request, device);
         let precision: Precision | null = ownerRead ? "exact" : null;
-        const rawViewerId = url.searchParams.get("viewerId");
+        if (url.searchParams.getAll("viewerId").length > 1) { sendJson(response, 400, { error: "invalid_request" }); return; }
+        const rawViewerId = url.searchParams.get("viewerId")?.trim() ?? null;
         const viewerId = rawViewerId && /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/.test(rawViewerId) ? rawViewerId : null;
         if (!precision && viewerId) {
           const shares = db
@@ -557,10 +631,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(historyMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const rawLimit = Number(url.searchParams.get("limit") ?? 50);
-        const limit = Number.isInteger(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 50;
-        const rawOffset = Number(url.searchParams.get("offset") ?? 0);
-        const offset = Number.isInteger(rawOffset) ? Math.min(100_000, Math.max(0, rawOffset)) : 0;
+        const page = pageParams(url, 500);
+        if (!page) { sendJson(response, 400, { error: "invalid_request" }); return; }
+        const { limit, offset } = page;
         const total = (db.prepare("SELECT COUNT(*) AS c FROM location_history WHERE device_id = ?").get(device.id) as { c: number }).c;
         const rows = db.prepare(
           "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?",
