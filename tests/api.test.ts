@@ -445,3 +445,18 @@ test("deleting location also purges history, export is complete and camelCase", 
     assert.equal(history.body.history.length, 0);
   } finally { await app.close(); }
 });
+
+test("strict validation rejects unknown fields, null defaults and loose content types", async () => {
+  const app = await startTestServer();
+  try {
+    assert.equal((await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P", admin: true }) })).status, 400);
+    assert.equal((await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify([1]) })).status, 400);
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2, accuracyMeters: null }) })).status, 400);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2, recordedAt: "Dec 11 2026" }) })).status, 400);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: null }) })).status, 400);
+    const loose = await fetch(`${app.baseUrl}/api/devices/${reg.body.id}/location`, { method: "POST", headers: { ...h, "content-type": "application/json-evil" }, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    assert.equal(loose.status, 415);
+  } finally { await app.close(); }
+});
