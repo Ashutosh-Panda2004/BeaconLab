@@ -595,3 +595,23 @@ test("slow share creation cannot outlive key rotation", async () => {
     assert.equal((await slow).status, 401);
   } finally { await app.close(); }
 });
+
+test("duplicate keys, format characters and lenient pagination are rejected", async () => {
+  const app = await startTestServer();
+  try {
+    const dup = await fetch(`${app.baseUrl}/api/devices`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"ownerId":"a","ownerId":"b","name":"x"}' });
+    assert.equal(dup.status, 400);
+    const bidi = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "a\u202egnp.exe" }) });
+    assert.equal(bidi.status, 400);
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    const h = { "x-api-key": reg.body.apiKey as string };
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/audit?limit=`, { headers: h })).status, 400);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/audit?limit=0x10`, { headers: h })).status, 400);
+    assert.equal((await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/audit?limit=5`, { headers: h })).status, 200);
+    const head = await fetch(`${app.baseUrl}/health`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+    const emptyText = await fetch(`${app.baseUrl}/api/devices`, { method: "POST", headers: { "content-type": "text/plain" }, body: "" });
+    assert.equal(emptyText.status, 415);
+  } finally { await app.close(); }
+});
