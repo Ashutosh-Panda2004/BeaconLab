@@ -1,8 +1,12 @@
-const baseUrl = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const baseUrl = (process.env.BASE_URL ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
 const workers = Number(process.env.WORKERS ?? 20);
 const updatesPerWorker = Number(process.env.UPDATES_PER_WORKER ?? 5);
 if (!Number.isInteger(workers) || workers < 1 || workers > 200 || !Number.isInteger(updatesPerWorker) || updatesPerWorker < 1 || updatesPerWorker > 100) {
   console.error("WORKERS must be 1-200 and UPDATES_PER_WORKER 1-100");
+  process.exit(1);
+}
+if (2 * workers * updatesPerWorker > 280) {
+  console.error("WORKERS x UPDATES_PER_WORKER is too high for the 300/min location rate limit from one IP. Keep 2 x WORKERS x UPDATES_PER_WORKER at or below 280, or wait a minute between runs.");
   process.exit(1);
 }
 const latencies = [];
@@ -11,10 +15,13 @@ async function request(path, options = {}) {
   const started = performance.now();
   const response = await fetch(`${baseUrl}${path}`, {
     ...options,
+    signal: AbortSignal.timeout(10_000),
     headers: { "content-type": "application/json", ...(options.headers ?? {}) },
   });
+  const text = await response.text();
   latencies.push(performance.now() - started);
-  const body = await response.json();
+  let body;
+  try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 200) }; }
   if (!response.ok) {
     throw new Error(`${path} failed with ${response.status}: ${JSON.stringify(body)}`);
   }
@@ -41,6 +48,7 @@ async function worker(id) {
       headers: { "x-api-key": device.apiKey },
     });
   }
+  await fetch(`${baseUrl}/api/devices/${device.id}`, { method: "DELETE", headers: { "x-api-key": device.apiKey } }).catch(() => {});
 }
 
 await Promise.all(Array.from({ length: workers }, (_, id) => worker(id)));

@@ -72,7 +72,7 @@ curl -s -X POST http://127.0.0.1:3000/api/devices \
 
 ## Run locally
 
-Requirements: Node.js 22 or newer.
+Requirements: Node.js 22.13 or newer (the built-in SQLite module is unflagged from 22.13).
 
 ```bash
 npm ci
@@ -99,6 +99,17 @@ npm run test:all
 BASE_URL=http://127.0.0.1:3000 npm run load:smoke
 ```
 
+Configuration is through environment variables, or a local `.env` file copied from `.env.example`:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | Listen port. `0` picks a free port and logs the bound port. |
+| `HOST` | all interfaces | Listen address. |
+| `DB_PATH` | `./beaconlab.db` | SQLite database file. Use `:memory:` for an ephemeral database. |
+| `METRICS_TOKEN` | unset | When set, `/metrics` requires it in `x-metrics-token`. When unset, `/metrics` is loopback only. |
+
+The GPS simulator prints deterministic fixes with optional faults: `SEED=7 COUNT=20 FAULT=jump npm run simulate:gps`.
+
 The API tests inject a controllable clock, so expiry behavior is verified without sleeping or depending on wall-clock timing. Each test server uses an in-memory SQLite database and an ephemeral port.
 
 ## Containers and Kubernetes
@@ -106,6 +117,10 @@ The API tests inject a controllable clock, so expiry behavior is verified withou
 ```bash
 docker build -t beaconlab:local .
 docker compose up --build
+# Kubernetes: build and load the image into your cluster first, for example
+# kind load docker-image beaconlab:latest, or push it to a registry and
+# update the image name in k8s/beaconlab.yaml.
+docker build -t beaconlab:latest .
 kubectl apply -f k8s/beaconlab.yaml
 ```
 
@@ -121,7 +136,7 @@ See [docs/test-strategy.md](docs/test-strategy.md) for the risk model, test laye
 src/          Service and domain rules
 tests/        Unit and API integration tests
 e2e/          Playwright browser tests
-scripts/      Load smoke tooling
+scripts/      Load smoke tooling and GPS simulator
 k8s/          Kubernetes deployment and service
 docs/         Test strategy and design notes
 ```

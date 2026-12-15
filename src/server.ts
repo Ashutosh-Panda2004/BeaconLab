@@ -302,7 +302,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       }
 
       if (method === "GET" && url.pathname === "/ready") {
-        db.prepare("SELECT 1").get();
+        db.prepare("SELECT id FROM devices LIMIT 1").get();
         sendJson(response, 200, { status: "ready", database: "sqlite" });
         return;
       }
@@ -721,10 +721,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "internal_error";
+      const known = message === "request body too large" || message === "unsupported media type" ||
+        message === "JSON object body is required" || error instanceof SyntaxError;
       const status =
-        message === "request body too large" ? 413 : message === "unsupported media type" ? 415 : 400;
+        message === "request body too large" ? 413 : message === "unsupported media type" ? 415 : known ? 400 : 500;
+      if (status === 500) console.error(JSON.stringify({ service: "beaconlab", status: "internal_error", message }));
       sendJson(response, status, {
-        error: status === 400 ? "invalid_request" : message.replaceAll(" ", "_"),
+        error: status === 400 ? "invalid_request" : status === 500 ? "internal_error" : message.replaceAll(" ", "_"),
       });
     }
   });
@@ -744,34 +747,60 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
   return { server, db };
 }
 
+const jsonResponse = (description: string) => ({
+  description,
+  content: { "application/json": { schema: { type: "object" } } },
+});
+const ok = jsonResponse("Success");
+const badRequest = jsonResponse("Invalid request");
+const unauthorized = jsonResponse("Invalid or missing credentials");
+const idParam = { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } };
+const limitParams = [
+  { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1 } },
+  { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0 } },
+];
+const bodyOf = (properties: Record<string, unknown>, required: string[]) => ({
+  required: true,
+  content: { "application/json": { schema: { type: "object", properties, required, additionalProperties: false } } },
+});
+const ownerSecurity = [{ apiKey: [] }];
+
 const openApiDocument = {
   openapi: "3.1.0",
-  info: { title: "BeaconLab", version: "1.0.0" },
+  info: { title: "BeaconLab", version: "1.0.0", description: "Privacy-first location sharing with expiring, precision-aware shares." },
+  components: {
+    securitySchemes: {
+      apiKey: { type: "apiKey", in: "header", name: "x-api-key" },
+      shareToken: { type: "apiKey", in: "header", name: "x-share-token" },
+      metricsToken: { type: "apiKey", in: "header", name: "x-metrics-token" },
+    },
+  },
   paths: {
-    "/openapi.json": { get: { summary: "This OpenAPI document" } },
-    "/health": { get: { summary: "Liveness check" } },
-    "/ready": { get: { summary: "Readiness check" } },
-    "/metrics": { get: { summary: "Counters, token protected when configured" } },
-    "/api/devices": { post: { summary: "Register a device" } },
+    "/": { get: { summary: "Web UI", responses: { "200": { description: "HTML page", content: { "text/html": { schema: { type: "string" } } } } } } },
+    "/openapi.json": { get: { summary: "This OpenAPI document", responses: { "200": ok } } },
+    "/health": { get: { summary: "Liveness check", responses: { "200": ok } } },
+    "/ready": { get: { summary: "Readiness check including database access", responses: { "200": ok } } },
+    "/metrics": { get: { summary: "Counters. Token required when configured, loopback only otherwise.", security: [{ metricsToken: [] }], responses: { "200": ok, "401": unauthorized } } },
+    "/api/devices": { post: { summary: "Register a device", requestBody: bodyOf({ ownerId: { type: "string" }, name: { type: "string" } }, ["ownerId", "name"]), responses: { "201": ok, "400": badRequest } } },
     "/api/devices/{id}": {
-      patch: { summary: "Rename a device" },
-      delete: { summary: "Delete a device" },
+      patch: { summary: "Rename a device", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ name: { type: "string" } }, ["name"]), responses: { "200": ok, "400": badRequest, "401": unauthorized } },
+      delete: { summary: "Delete a device and its data", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
     },
     "/api/devices/{id}/location": {
-      get: { summary: "Read location as owner or viewer" },
-      post: { summary: "Publish a location" },
-      delete: { summary: "Delete the stored location" },
+      get: { summary: "Read location as owner or viewer", parameters: [idParam, { name: "viewerId", in: "query", required: false, schema: { type: "string" } }], security: [{ apiKey: [] }, { shareToken: [] }], responses: { "200": ok, "403": jsonResponse("Location not shared"), "404": jsonResponse("No location stored") } },
+      post: { summary: "Publish a location", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ latitude: { type: "number", minimum: -90, maximum: 90 }, longitude: { type: "number", minimum: -180, maximum: 180 }, accuracyMeters: { type: "number", minimum: 0, maximum: 100000 }, recordedAt: { type: "string", format: "date-time" } }, ["latitude", "longitude"]), responses: { "202": ok, "400": badRequest, "401": unauthorized, "409": jsonResponse("Stale location") } },
+      delete: { summary: "Delete the stored location, history and shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
     },
-    "/api/devices/{id}/location/history": { get: { summary: "Owner location history" } },
+    "/api/devices/{id}/location/history": { get: { summary: "Owner location history", parameters: [idParam, ...limitParams], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
     "/api/devices/{id}/shares": {
-      get: { summary: "List shares" },
-      post: { summary: "Create a share" },
+      get: { summary: "List shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
+      post: { summary: "Create a share. Supersedes earlier shares for the same viewer.", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ viewerId: { type: "string" }, precision: { type: "string", enum: ["exact", "coarse"] }, expiresInMinutes: { type: "integer", minimum: 1, maximum: 10080 } }, ["viewerId"]), responses: { "201": ok, "400": badRequest, "401": unauthorized } },
     },
-    "/api/devices/{id}/shares/{shareId}": { delete: { summary: "Revoke a share" } },
-    "/api/devices/{id}/api-key/rotate": { post: { summary: "Rotate the API key" } },
-    "/api/devices/{id}/export": { get: { summary: "Export owner data" } },
-    "/api/devices/{id}/audit": { get: { summary: "Owner audit trail" } },
-    "/api/devices/{id}/geofence/evaluate": { post: { summary: "Evaluate a geofence" } },
+    "/api/devices/{id}/shares/{shareId}": { delete: { summary: "Revoke a share", parameters: [idParam, { name: "shareId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], security: ownerSecurity, responses: { "200": ok, "401": unauthorized, "404": jsonResponse("Share not found") } } },
+    "/api/devices/{id}/api-key/rotate": { post: { summary: "Rotate the API key and revoke all shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
+    "/api/devices/{id}/export": { get: { summary: "Export owner data", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
+    "/api/devices/{id}/audit": { get: { summary: "Owner audit trail", parameters: [idParam, ...limitParams], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
+    "/api/devices/{id}/geofence/evaluate": { post: { summary: "Evaluate a geofence", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ latitude: { type: "number" }, longitude: { type: "number" }, radiusMeters: { type: "number", exclusiveMinimum: 0, maximum: 100000 } }, ["latitude", "longitude", "radiusMeters"]), responses: { "200": ok, "400": badRequest, "401": unauthorized, "404": jsonResponse("No location stored") } } },
   },
 };
 
@@ -960,19 +989,31 @@ const webUi = `<!doctype html>
 `;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.PORT ?? 3000);
+  const port = process.env.PORT === undefined || process.env.PORT === "" ? 3000 : Number(process.env.PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     console.error(JSON.stringify({ service: "beaconlab", status: "invalid_port", port: process.env.PORT }));
     process.exit(1);
   }
-  const { server, db } = createBeaconLabServer();
-  server.listen(port, () => {
-    console.log(JSON.stringify({ service: "beaconlab", status: "listening", port }));
+  if (process.env.DB_PATH === "") {
+    console.error(JSON.stringify({ service: "beaconlab", status: "invalid_db_path" }));
+    process.exit(1);
+  }
+  let server: Server;
+  let db: DatabaseSync;
+  try {
+    ({ server, db } = createBeaconLabServer());
+  } catch (error) {
+    console.error(JSON.stringify({ service: "beaconlab", status: "startup_failed", message: error instanceof Error ? error.message : String(error) }));
+    process.exit(1);
+  }
+  server.listen(port, process.env.HOST, () => {
+    const address = server.address();
+    console.log(JSON.stringify({ service: "beaconlab", status: "listening", port: typeof address === "object" && address ? address.port : port }));
   });
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
       server.close(() => { db.close(); process.exit(0); });
-      setTimeout(() => process.exit(0), 5_000).unref();
+      setTimeout(() => { try { db.close(); } catch { /* already closed */ } process.exit(1); }, 5_000).unref();
     });
   }
 }
