@@ -94,3 +94,13 @@ test("location validation rejects unknown fields", () => {
   assert.equal(result.ok, false);
   if (!result.ok) assert.match(result.error, /unknown field: altitude/);
 });
+
+test("gps simulator validates inputs and keeps coordinates in range", () => {
+  assert.throws(() => simulateFixes({ seed: 1, count: 2.5, startLatitude: 0, startLongitude: 0, startTime: now }), RangeError);
+  assert.throws(() => simulateFixes({ seed: Number.NaN, count: 1, startLatitude: 0, startLongitude: 0, startTime: now }), RangeError);
+  const fixes = simulateFixes({ seed: 1, count: 5, startLatitude: 89.9999, startLongitude: 179.9999, startTime: now, fault: "jump" });
+  for (const fix of fixes) {
+    assert.ok(fix.latitude >= -90 && fix.latitude <= 90);
+    assert.ok(fix.longitude >= -180 && fix.longitude <= 180);
+  }
+});

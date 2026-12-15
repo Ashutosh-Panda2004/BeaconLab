@@ -1,6 +1,10 @@
 const baseUrl = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const workers = Number(process.env.WORKERS ?? 20);
 const updatesPerWorker = Number(process.env.UPDATES_PER_WORKER ?? 5);
+if (!Number.isInteger(workers) || workers < 1 || workers > 200 || !Number.isInteger(updatesPerWorker) || updatesPerWorker < 1 || updatesPerWorker > 100) {
+  console.error("WORKERS must be 1-200 and UPDATES_PER_WORKER 1-100");
+  process.exit(1);
+}
 const latencies = [];
 
 async function request(path, options = {}) {
