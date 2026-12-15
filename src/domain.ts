@@ -83,6 +83,21 @@ export function parseLocationInput(
   if (Number.isNaN(recorded.getTime())) {
     return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
   }
+  // Date parsing rolls nonexistent dates over (Feb 30 becomes Mar 2), so
+  // verify the calendar components round-trip in the stated offset.
+  const parts = recordedAt.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/)!;
+  const offsetMinutes = parts[8] === "Z" ? 0 : (parts[8][0] === "-" ? -1 : 1) * (Number(parts[8].slice(1, 3)) * 60 + Number(parts[8].slice(4, 6)));
+  if (Math.abs(offsetMinutes) > 14 * 60) {
+    return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
+  }
+  const local = new Date(recorded.getTime() + offsetMinutes * 60_000);
+  if (
+    local.getUTCFullYear() !== Number(parts[1]) || local.getUTCMonth() + 1 !== Number(parts[2]) ||
+    local.getUTCDate() !== Number(parts[3]) || local.getUTCHours() !== Number(parts[4]) ||
+    local.getUTCMinutes() !== Number(parts[5]) || local.getUTCSeconds() !== Number(parts[6])
+  ) {
+    return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
+  }
   if (recorded.getTime() > now.getTime() + 5 * 60_000) {
     return { ok: false, error: "recordedAt cannot be more than five minutes in the future" };
   }

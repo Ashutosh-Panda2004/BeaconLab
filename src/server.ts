@@ -98,7 +98,8 @@ function requiredId(body: Record<string, unknown>, field: string): string | null
 
 function requiredString(body: Record<string, unknown>, field: string): string | null {
   const value = body[field];
-  return typeof value === "string" && value.trim().length > 0 && value.length <= 120
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 120 &&
+      !/[\u0000-\u001f\u007f]/.test(value)
     ? value.trim()
     : null;
 }
@@ -120,6 +121,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
@@ -215,18 +217,27 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
     const currentTime = now().getTime();
     const probe = url.pathname === "/health" || url.pathname === "/ready";
-    const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${url.pathname}`;
+    const routeKey = url.pathname.replace(/^\/api\/devices\/[^/]+/, "/api/devices/:id");
+    const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${routeKey}`;
     const bucket = probe ? undefined : buckets.get(bucketKey);
     if (!probe && (!bucket || bucket.resetAt <= currentTime)) {
       if (buckets.size >= 10_000) {
         for (const [key, value] of buckets) if (value.resetAt <= currentTime) buckets.delete(key);
-        while (buckets.size >= 10_000) {
-          const oldest = buckets.keys().next().value;
-          if (oldest === undefined) break;
-          buckets.delete(oldest);
-        }
+        // Never evict an active bucket to make room; that would let a
+        // caller flush their own limit. New callers share an overflow
+        // bucket until space frees up.
       }
-      buckets.set(bucketKey, { count: 1, resetAt: currentTime + 60_000 });
+      const effectiveKey = buckets.size >= 10_000 ? `${request.socket.remoteAddress ?? "unknown"}:overflow` : bucketKey;
+      const overflow = buckets.get(effectiveKey);
+      if (overflow && overflow.resetAt > currentTime) {
+        overflow.count += 1;
+        if (overflow.count > rateLimit) {
+          sendJson(response, 429, { error: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil((overflow.resetAt - currentTime) / 1000))) });
+          return;
+        }
+      } else {
+        buckets.set(effectiveKey, { count: 1, resetAt: currentTime + 60_000 });
+      }
     } else if (bucket) {
       bucket.count += 1;
       if (bucket.count > rateLimit) {
@@ -326,6 +337,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         db.prepare("DELETE FROM devices WHERE id = ?").run(device.id);
         db.prepare("DELETE FROM audit_events WHERE device_id = ?").run(device.id);
+        try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* in-memory databases have no WAL */ }
         sendJson(response, 200, { deleted: true });
         return;
       }
@@ -351,10 +363,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+        const rawOffset = Number(url.searchParams.get("offset") ?? 0);
+        const offset = Number.isInteger(rawOffset) ? Math.min(100_000, Math.max(0, rawOffset)) : 0;
+        const total = (db.prepare("SELECT COUNT(*) AS c FROM audit_events WHERE device_id = ?").get(device.id) as { c: number }).c;
         const rows = db.prepare(
-          "SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT ?",
-        ).all(device.id, limit) as Array<{ event_type: string; actor_id: string | null; created_at: string }>;
-        sendJson(response, 200, { events: rows.map((e) => ({ eventType: e.event_type, actorId: e.actor_id, createdAt: e.created_at })) });
+          "SELECT event_type, actor_id, created_at FROM audit_events WHERE device_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+        ).all(device.id, limit, offset) as Array<{ event_type: string; actor_id: string | null; created_at: string }>;
+        sendJson(response, 200, { events: rows.map((e) => ({ eventType: e.event_type, actorId: e.actor_id, createdAt: e.created_at })), total, truncated: offset + rows.length < total });
         return;
       }
 
@@ -374,6 +389,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           history: historyRows.map((h) => ({ latitude: h.latitude, longitude: h.longitude, accuracyMeters: h.accuracy_meters, recordedAt: h.recorded_at })),
           shares: shareRows.map((sh) => ({ id: sh.id, viewerId: sh.viewer_id, precision: sh.precision, expiresAt: sh.expires_at, revokedAt: sh.revoked_at, createdAt: sh.created_at })),
           auditEvents: auditRows.map((e) => ({ eventType: e.event_type, actorId: e.actor_id, createdAt: e.created_at })),
+          counts: { history: historyRows.length, shares: shareRows.length, auditEvents: auditRows.length },
           exportedAt: now().toISOString(),
         });
         return;
@@ -399,7 +415,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const existing = db
           .prepare("SELECT recorded_at FROM locations WHERE device_id = ?")
           .get(device.id) as { recorded_at: string } | undefined;
-        if (existing && existing.recorded_at >= parsed.value.recordedAt) {
+        const futureLockout = existing && new Date(existing.recorded_at).getTime() > now().getTime() &&
+          new Date(parsed.value.recordedAt).getTime() >= now().getTime() - 60_000;
+        if (existing && existing.recorded_at >= parsed.value.recordedAt && !futureLockout) {
           sendJson(response, 409, { error: "stale_location" });
           return;
         }
@@ -508,11 +526,14 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rawLimit = Number(url.searchParams.get("limit") ?? 50);
         const limit = Number.isInteger(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 50;
+        const rawOffset = Number(url.searchParams.get("offset") ?? 0);
+        const offset = Number.isInteger(rawOffset) ? Math.min(100_000, Math.max(0, rawOffset)) : 0;
+        const total = (db.prepare("SELECT COUNT(*) AS c FROM location_history WHERE device_id = ?").get(device.id) as { c: number }).c;
         const rows = db.prepare(
-          "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC, id DESC LIMIT ?",
-        ).all(device.id, limit) as Array<{ latitude: number; longitude: number; accuracy_meters: number; recorded_at: string }>;
+          "SELECT latitude, longitude, accuracy_meters, recorded_at FROM location_history WHERE device_id = ? ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?",
+        ).all(device.id, limit, offset) as Array<{ latitude: number; longitude: number; accuracy_meters: number; recorded_at: string }>;
         audit(device.id, "history_read", device.owner_id);
-        sendJson(response, 200, { history: rows.map((h) => ({ latitude: h.latitude, longitude: h.longitude, accuracyMeters: h.accuracy_meters, recordedAt: h.recorded_at })) });
+        sendJson(response, 200, { history: rows.map((h) => ({ latitude: h.latitude, longitude: h.longitude, accuracyMeters: h.accuracy_meters, recordedAt: h.recorded_at })), total, truncated: offset + rows.length < total });
         return;
       }
 
@@ -588,6 +609,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 400, { error: "exact shares cannot exceed 1440 minutes" });
           return;
         }
+        db.prepare("DELETE FROM shares WHERE device_id = ? AND (revoked_at IS NOT NULL OR expires_at <= ?) AND created_at < ?")
+          .run(device.id, now().toISOString(), new Date(now().getTime() - 30 * 24 * 60 * 60_000).toISOString());
+        const shareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ?").get(device.id) as { c: number }).c;
+        if (shareCount >= 1000) { sendJson(response, 409, { error: "too_many_shares" }); return; }
         const id = randomUUID();
         const shareToken = randomBytes(24).toString("base64url");
         const createdAt = now();

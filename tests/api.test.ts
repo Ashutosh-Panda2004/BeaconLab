@@ -546,3 +546,27 @@ test("device existence is not confirmable before authentication", async () => {
     }
   } finally { await app.close(); }
 });
+
+test("strict calendar dates, control characters, pagination and future lockout", async () => {
+  const app = await startTestServer();
+  try {
+    const badName = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "a\u0000b" }) });
+    assert.equal(badName.status, 400);
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    const h = { "x-api-key": reg.body.apiKey as string };
+    const id = reg.body.id as string;
+    const badDate = await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2, recordedAt: "2026-12-11T24:00:00Z" }) });
+    assert.equal(badDate.status, 400);
+    const future = await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2, recordedAt: "2026-12-11T00:05:00.000Z" }) });
+    assert.equal(future.status, 202);
+    const present = await jsonRequest(app.baseUrl, `/api/devices/${id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 3, longitude: 4, recordedAt: "2026-12-11T00:00:00.000Z" }) });
+    assert.equal(present.status, 202);
+    const page = await jsonRequest(app.baseUrl, `/api/devices/${id}/location/history?limit=1&offset=1`, { headers: h });
+    assert.equal(page.body.history.length, 1);
+    assert.equal(page.body.total, 2);
+    assert.equal(page.body.truncated, false);
+    const auditPage = await jsonRequest(app.baseUrl, `/api/devices/${id}/audit?limit=1`, { headers: h });
+    assert.equal(auditPage.body.truncated, true);
+    assert.ok(auditPage.body.total > 1);
+  } finally { await app.close(); }
+});
