@@ -5,7 +5,7 @@ Run the full local suite before opening a pull request:
 ```bash
 npm ci
 npm test
-npx playwright install chromium
+npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 

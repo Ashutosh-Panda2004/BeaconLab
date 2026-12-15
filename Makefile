@@ -19,7 +19,7 @@ load:
 	npm run load:smoke
 
 docker:
-	docker build -t beaconlab:local .
+	docker build -t beaconlab:latest .
 
 k8s-apply:
 	kubectl apply -f k8s/beaconlab.yaml
