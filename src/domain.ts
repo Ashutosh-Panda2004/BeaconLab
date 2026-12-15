@@ -55,8 +55,8 @@ export function parseLocationInput(
   }
   const latitude = body.latitude;
   const longitude = body.longitude;
-  const accuracyMeters = body.accuracyMeters ?? 10;
-  const recordedAt = body.recordedAt ?? now.toISOString();
+  const accuracyMeters = body.accuracyMeters === undefined ? 10 : body.accuracyMeters;
+  const recordedAt = body.recordedAt === undefined ? now.toISOString() : body.recordedAt;
 
   if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
     return { ok: false, error: "latitude must be a number between -90 and 90" };
@@ -76,6 +76,9 @@ export function parseLocationInput(
     return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
   }
 
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(recordedAt)) {
+    return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };
+  }
   const recorded = new Date(recordedAt);
   if (Number.isNaN(recorded.getTime())) {
     return { ok: false, error: "recordedAt must be an ISO-8601 timestamp" };

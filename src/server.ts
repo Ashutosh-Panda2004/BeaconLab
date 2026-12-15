@@ -66,10 +66,6 @@ function sendJson(response: ServerResponse, status: number, body: unknown, extra
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
-  const contentType = request.headers["content-type"];
-  if (contentType && !contentType.toLowerCase().startsWith("application/json")) {
-    throw new Error("unsupported media type");
-  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -83,7 +79,15 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   if (chunks.length === 0) {
     return {};
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  const mediaType = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    throw new Error("unsupported media type");
+  }
+  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("JSON object body is required");
+  }
+  return parsed;
 }
 
 function requiredId(body: Record<string, unknown>, field: string): string | null {
@@ -96,6 +100,11 @@ function requiredString(body: Record<string, unknown>, field: string): string | 
   return typeof value === "string" && value.trim().length > 0 && value.length <= 120
     ? value.trim()
     : null;
+}
+
+function unknownField(body: Record<string, unknown>, allowed: string[]): string | null {
+  const set = new Set(allowed);
+  return Object.keys(body).find((key) => !set.has(key)) ?? null;
 }
 
 export function createBeaconLabServer(options: BeaconLabOptions = {}): {
@@ -245,6 +254,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
       if (method === "POST" && url.pathname === "/api/devices") {
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (unknownField(body, ["ownerId", "name"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const ownerId = requiredId(body, "ownerId");
         const name = requiredString(body, "name");
         if (!ownerId || !name) {
@@ -268,6 +278,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (unknownField(body, ["name"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const name = requiredString(body, "name");
         if (!name) { sendJson(response, 400, { error: "name is required" }); return; }
         db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
@@ -464,11 +475,12 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 404, { error: "device_not_found" }); return; }
         if (!isOwner(request, device)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (unknownField(body, ["latitude", "longitude", "radiusMeters"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const { latitude, longitude, radiusMeters } = body;
         if (
-          typeof latitude !== "number" || latitude < -90 || latitude > 90 ||
-          typeof longitude !== "number" || longitude < -180 || longitude > 180 ||
-          typeof radiusMeters !== "number" || radiusMeters <= 0 || radiusMeters > 100_000
+          typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+          typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+          typeof radiusMeters !== "number" || !Number.isFinite(radiusMeters) || radiusMeters <= 0 || radiusMeters > 100_000
         ) { sendJson(response, 400, { error: "latitude, longitude and radiusMeters are required" }); return; }
         const location = db.prepare("SELECT * FROM locations WHERE device_id = ?").get(device.id) as LocationRow | undefined;
         if (!location) { sendJson(response, 404, { error: "location_not_available" }); return; }
@@ -502,9 +514,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           return;
         }
         const body = (await readJson(request)) as Record<string, unknown>;
+        if (unknownField(body, ["viewerId", "precision", "expiresInMinutes"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const viewerId = requiredId(body, "viewerId");
-        const precision = body.precision ?? "coarse";
-        const expiresInMinutes = body.expiresInMinutes ?? 60;
+        const precision = body.precision === undefined ? "coarse" : body.precision;
+        const expiresInMinutes = body.expiresInMinutes === undefined ? 60 : body.expiresInMinutes;
         if (!viewerId) {
           sendJson(response, 400, { error: "viewerId is required" });
           return;
