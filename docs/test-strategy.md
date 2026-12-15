@@ -46,9 +46,9 @@ CI builds the Docker image. The Kubernetes manifest includes readiness and liven
 - Retries only in CI, with traces retained so a retry does not hide the first failure.
 - Failure artifacts uploaded from GitHub Actions and archived from Jenkins.
 
-## AI-assisted test authoring
+## Test authoring guardrails
 
-AI tools can propose edge cases and draft test code, but generated tests are treated as untrusted until a person checks three things:
+New tests are treated as untrusted until a person checks three things:
 
 1. The test would fail if the privacy rule were removed.
 2. The expected value comes from the product rule, not from copying current output.
