@@ -118,7 +118,11 @@ export function coarseTimestamp(value: string): string {
 
 /** Freshness for a location read. Coarse ages are bucketed to whole hours. */
 export function locationFreshness(recordedAt: string, now: Date, precision: Precision): { ageSeconds: number; stale: boolean } {
-  const rawAge = Math.max(0, Math.floor((now.getTime() - new Date(recordedAt).getTime()) / 1000));
+  // Coarse freshness derives from the hour-truncated timestamp the viewer
+  // already sees, so polling the age/stale transition cannot reveal the
+  // exact recorded second.
+  const basis = precision === "coarse" ? new Date(coarseTimestamp(recordedAt)).getTime() : new Date(recordedAt).getTime();
+  const rawAge = Math.max(0, Math.floor((now.getTime() - basis) / 1000));
   const ageSeconds = precision === "coarse" ? Math.floor(rawAge / 3600) * 3600 : rawAge;
   return { ageSeconds, stale: ageSeconds > 15 * 60 };
 }
