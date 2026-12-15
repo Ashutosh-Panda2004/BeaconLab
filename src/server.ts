@@ -237,11 +237,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       // Denied unauthenticated traffic gets its own small retention bucket so
       // it can never evict genuine audit history.
       const category = eventType.endsWith("_denied") ? "denied"
-        : ["location_read", "history_read", "geofence_evaluated", "data_exported"].includes(eventType) ? "read" : "genuine";
+        : ["location_read", "history_read", "geofence_evaluated", "data_exported", "location_updated"].includes(eventType) ? "read" : "genuine";
       const cap = category === "genuine" ? 1000 : 100;
       const filter = category === "denied" ? "substr(event_type, -7) = '_denied'"
-        : category === "read" ? "event_type IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported')"
-        : "substr(event_type, -7) <> '_denied' AND event_type NOT IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported')";
+        : category === "read" ? "event_type IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported', 'location_updated')"
+        : "substr(event_type, -7) <> '_denied' AND event_type NOT IN ('location_read', 'history_read', 'geofence_evaluated', 'data_exported', 'location_updated')";
       db.prepare(
         `DELETE FROM audit_events WHERE device_id = ? AND ${filter} AND id NOT IN (SELECT id FROM audit_events WHERE device_id = ? AND ${filter} ORDER BY id DESC LIMIT ${cap})`,
       ).run(deviceId, deviceId);
@@ -277,10 +277,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
   // Authorization is checked before the body is read, so a slow body could
   // otherwise outlive a rotation, deletion or share invalidation that
   // happened while it was in flight. Re-verify against fresh state.
-  const reverifyOwner = (request: IncomingMessage, deviceId: string, authCheckedAt: Date): DeviceRow | null => {
+  const reverifyOwner = (request: IncomingMessage, deviceId: string, invalidatedAtSnapshot: string | null): DeviceRow | null => {
     const fresh = getDevice(deviceId);
     if (!fresh || !isOwner(request, fresh)) return null;
-    if (fresh.shares_invalidated_at && new Date(fresh.shares_invalidated_at).getTime() > authCheckedAt.getTime()) return null;
+    if (fresh.shares_invalidated_at !== invalidatedAtSnapshot) return null;
     return fresh;
   };
 
@@ -335,7 +335,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         // caller flush their own limit. New callers share an overflow
         // bucket until space frees up.
       }
-      const effectiveKey = buckets.size >= 10_000 ? `${request.socket.remoteAddress ?? "unknown"}:overflow` : bucketKey;
+      const effectiveKey = buckets.size >= 10_000 ? "overflow" : bucketKey;
       const overflow = buckets.get(effectiveKey);
       if (overflow && overflow.resetAt > currentTime) {
         overflow.count += 1;
@@ -393,7 +393,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (method === "GET" && url.pathname === "/metrics") {
         const token = options.metricsToken ?? process.env.METRICS_TOKEN;
         const remote = request.socket.remoteAddress ?? "";
-        const loopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+        const loopback = remote.startsWith("127.") || remote === "::1" || remote.startsWith("::ffff:127.");
         // Counters reveal when devices publish and are read, so without a
         // configured token only loopback callers may see them.
         if ((token && !(typeof request.headers["x-metrics-token"] === "string" && apiKeyMatches(request.headers["x-metrics-token"], hashApiKey(token)))) || (!token && !loopback)) {
@@ -431,15 +431,18 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(deviceMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const authCheckedAt = now();
+        const authCheckedAt = device.shares_invalidated_at;
         const body = (await readJson(request)) as Record<string, unknown>;
         if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["name"])) { sendJson(response, 400, { error: "unknown field" }); return; }
         const name = requiredString(body, "name");
         if (!name) { sendJson(response, 400, { error: "name is required" }); return; }
-        const renamed = db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
+        const renamed = tx(() => {
+          const result = db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.id);
+          if (result.changes > 0) audit(device.id, "device_renamed", device.owner_id);
+          return result;
+        });
         if (renamed.changes === 0) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        audit(device.id, "device_renamed", device.owner_id);
         sendJson(response, 200, { id: device.id, ownerId: device.owner_id, name });
         return;
       }
@@ -467,8 +470,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           db.prepare("UPDATE devices SET api_key_hash = ?, shares_invalidated_at = ? WHERE id = ?").run(hashApiKey(apiKey), now().toISOString(), device.id);
           // Rotation is the compromise response, so outstanding share tokens die with the old key.
           db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL").run(now().toISOString(), device.id);
+          audit(device.id, "api_key_rotated", device.owner_id);
         });
-        audit(device.id, "api_key_rotated", device.owner_id);
         sendJson(response, 200, { id: device.id, apiKey });
         return;
       }
@@ -523,7 +526,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
-        const authCheckedAt = now();
+        const authCheckedAt = device.shares_invalidated_at;
         const parsed = parseLocationInput(await readJson(request), now());
         if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!parsed.ok) {
@@ -561,9 +564,9 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           db.prepare(
             "DELETE FROM location_history WHERE device_id = ? AND id NOT IN (SELECT id FROM location_history WHERE device_id = ? ORDER BY id DESC LIMIT 1000)",
           ).run(device.id, device.id);
-          metrics.locationUpdates += 1;
           audit(device.id, "location_updated", device.owner_id);
         });
+        metrics.locationUpdates += 1;
         sendJson(response, 202, { accepted: true, recordedAt: parsed.value.recordedAt });
         return;
       }
@@ -609,7 +612,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           return;
         }
         const coordinates = applyPrecision(location.latitude, location.longitude, precision);
-        metrics.locationReads += 1;
+        if (!headOnly) metrics.locationReads += 1;
         audit(device.id, "location_read", ownerRead ? device.owner_id : viewerId);
         sendJson(response, 200, {
           deviceId: device.id,
@@ -667,7 +670,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const device = getDevice(decodeURIComponent(geofenceMatch[1]));
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
-        const authCheckedAt = now();
+        const authCheckedAt = device.shares_invalidated_at;
         const body = (await readJson(request)) as Record<string, unknown>;
         if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["latitude", "longitude", "radiusMeters"])) { sendJson(response, 400, { error: "unknown field" }); return; }
@@ -681,7 +684,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!location) { sendJson(response, 404, { error: "location_not_available" }); return; }
         const distance = distanceMeters(location.latitude, location.longitude, latitude, longitude);
         audit(device.id, "geofence_evaluated", device.owner_id);
-        sendJson(response, 200, { inside: distance <= radiusMeters, distanceMeters: Math.round(distance), radiusMeters });
+        sendJson(response, 200, { inside: distance <= radiusMeters, distanceMeters: Math.round(distance * 10) / 10, radiusMeters });
         return;
       }
 
@@ -710,7 +713,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
-        const authCheckedAt = now();
+        const authCheckedAt = device.shares_invalidated_at;
         const body = (await readJson(request)) as Record<string, unknown>;
         if (!reverifyOwner(request, device.id, authCheckedAt)) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (unknownField(body, ["viewerId", "precision", "expiresInMinutes"])) { sendJson(response, 400, { error: "unknown field" }); return; }
@@ -742,11 +745,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         const shareToken = randomBytes(24).toString("base64url");
         const createdAt = now();
         const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
-        const activeShareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at > ?").get(device.id, now().toISOString()) as { c: number }).c;
+        const activeShareCount = (db.prepare("SELECT COUNT(*) AS c FROM shares WHERE device_id = ? AND viewer_id <> ? AND revoked_at IS NULL AND expires_at > ?").get(device.id, viewerId, now().toISOString()) as { c: number }).c;
         if (activeShareCount >= 1000) { sendJson(response, 409, { error: "too_many_shares" }); return; }
         tx(() => {
           db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 100)")
             .run(device.id, device.id);
+          db.prepare("DELETE FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? AND id NOT IN (SELECT id FROM shares WHERE device_id = ? AND revoked_at IS NULL AND expires_at <= ? ORDER BY created_at DESC, id DESC LIMIT 100)")
+            .run(device.id, now().toISOString(), device.id, now().toISOString());
           // The newest share for a viewer governs, so supersede the old ones
           // visibly instead of leaving them listed active but unusable.
           db.prepare("UPDATE shares SET revoked_at = ? WHERE device_id = ? AND viewer_id = ? AND revoked_at IS NULL").run(createdAt.toISOString(), device.id, viewerId);
@@ -779,16 +784,17 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           sendJson(response, 401, { error: "invalid_api_key" });
           return;
         }
-        const result = db
-          .prepare(
-            "UPDATE shares SET revoked_at = ? WHERE id = ? AND device_id = ? AND revoked_at IS NULL",
-          )
-          .run(now().toISOString(), decodeURIComponent(revokeMatch[2]), device.id);
+        const result = tx(() => {
+          const update = db
+            .prepare("UPDATE shares SET revoked_at = ? WHERE id = ? AND device_id = ? AND revoked_at IS NULL")
+            .run(now().toISOString(), decodeURIComponent(revokeMatch[2]), device.id);
+          if (update.changes > 0) audit(device.id, "share_revoked", device.owner_id);
+          return update;
+        });
         if (result.changes === 0) {
           sendJson(response, 404, { error: "share_not_found" });
           return;
         }
-        audit(device.id, "share_revoked", device.owner_id);
         sendJson(response, 200, { revoked: true });
         return;
       }
@@ -889,13 +895,13 @@ const openApiDocument = {
     "/api/devices/{id}/location/history": { get: { summary: "Owner location history", parameters: [idParam, ...limitParams], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
     "/api/devices/{id}/shares": {
       get: { summary: "List shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
-      post: { summary: "Create a share. Supersedes earlier shares for the same viewer.", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ viewerId: { type: "string" }, precision: { type: "string", enum: ["exact", "coarse"] }, expiresInMinutes: { type: "integer", minimum: 1, maximum: 10080 } }, ["viewerId"]), responses: { "201": ok, "400": badRequest, "401": unauthorized } },
+      post: { summary: "Create a share. Supersedes earlier shares for the same viewer.", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ viewerId: { type: "string" }, precision: { type: "string", enum: ["exact", "coarse"] }, expiresInMinutes: { type: "integer", minimum: 1, maximum: 10080 } }, ["viewerId"]), responses: { "201": ok, "400": badRequest, "401": unauthorized, "409": jsonResponse("Too many active shares") } },
     },
     "/api/devices/{id}/shares/{shareId}": { delete: { summary: "Revoke a share", parameters: [idParam, { name: "shareId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], security: ownerSecurity, responses: { "200": ok, "401": unauthorized, "404": jsonResponse("Share not found") } } },
     "/api/devices/{id}/api-key/rotate": { post: { summary: "Rotate the API key and revoke all shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
     "/api/devices/{id}/export": { get: { summary: "Export owner data", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
     "/api/devices/{id}/audit": { get: { summary: "Owner audit trail", parameters: [idParam, ...limitParams], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
-    "/api/devices/{id}/geofence/evaluate": { post: { summary: "Evaluate a geofence", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ latitude: { type: "number" }, longitude: { type: "number" }, radiusMeters: { type: "number", exclusiveMinimum: 0, maximum: 100000 } }, ["latitude", "longitude", "radiusMeters"]), responses: { "200": ok, "400": badRequest, "401": unauthorized, "404": jsonResponse("No location stored") } } },
+    "/api/devices/{id}/geofence/evaluate": { post: { summary: "Evaluate a geofence", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ latitude: { type: "number", minimum: -90, maximum: 90 }, longitude: { type: "number", minimum: -180, maximum: 180 }, radiusMeters: { type: "number", exclusiveMinimum: 0, maximum: 100000 } }, ["latitude", "longitude", "radiusMeters"]), responses: { "200": ok, "400": badRequest, "401": unauthorized, "404": jsonResponse("No location stored") } } },
   },
 };
 
@@ -983,7 +989,7 @@ const webUi = `<!doctype html>
     const friendly = {
       location_not_shared: 'No active share matches that viewer ID and token. Check both, or ask the owner for a new share.',
       share_not_found: 'That share no longer exists. It may already be revoked.',
-      invalid_api_key: 'The saved API key was rejected. Register the device again.',
+      invalid_api_key: 'That API key was rejected. Check the device ID and key and try again.',
       stale_location: 'A newer location is already stored for this device.',
       rate_limited: 'Too many requests. Wait a minute and try again.',
       too_many_shares: 'This device already has the maximum number of active shares. Revoke one first.',
@@ -1034,13 +1040,20 @@ const webUi = `<!doctype html>
       document.querySelector('#viewViewerId').value = '';
       document.querySelector('#viewToken').value = '';
       document.querySelector('#savedDeviceId').value = device.id;
+      document.querySelector('#savedApiKey').value = '';
       show({ deviceId: device.id, name: device.name, apiKey: device.apiKey, note: 'Save this API key now. It is shown once and kept only in this tab.' });
     }));
     document.querySelector('#restoreButton').addEventListener('click', (event) => guard(event.target, async () => {
       const id = document.querySelector('#savedDeviceId').value.trim();
       const apiKey = document.querySelector('#savedApiKey').value.trim();
       if (!id || !apiKey) throw new Error('Enter the saved device ID and API key.');
-      await call('/api/devices/' + encodeURIComponent(id) + '/shares', { headers: { 'x-api-key': apiKey } });
+      try {
+        await call('/api/devices/' + encodeURIComponent(id) + '/shares', { headers: { 'x-api-key': apiKey } });
+      } catch (error) {
+        device = undefined;
+        lastShare = undefined;
+        throw new Error('Restore failed: ' + error.message + ' No device is active now.');
+      }
       device = { id, apiKey };
       lastShare = undefined;
       document.querySelector('#shareList').innerHTML = '';
@@ -1107,8 +1120,8 @@ const webUi = `<!doctype html>
     }));
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
-      const section = event.target.closest('section');
-      const button = section ? section.querySelector('button') : null;
+      const byField = { savedDeviceId: '#restoreButton', savedApiKey: '#restoreButton', ownerId: '#registerButton', deviceName: '#registerButton', latitude: '#shareButton', longitude: '#shareButton', viewerId: '#shareButton', viewDeviceId: '#viewButton', viewViewerId: '#viewButton', viewToken: '#viewButton' };
+      const button = document.querySelector(byField[event.target.id] || 'button');
       if (button) { event.preventDefault(); button.click(); }
     });
   </script>
