@@ -418,3 +418,13 @@ test("openapi document lists the main routes", async () => {
     assert.ok(doc.body.paths["/api/devices/{id}/shares"]);
   } finally { await app.close(); }
 });
+
+test("web UI call helper keeps content-type when caller passes headers", async () => {
+  const app = await startTestServer();
+  try {
+    const page = await fetch(`${app.baseUrl}/`);
+    const html = await page.text();
+    assert.ok(html.includes("{ ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } }"));
+    assert.ok(!html.includes("...(options.headers || {}) }, ...options"));
+  } finally { await app.close(); }
+});
