@@ -46,6 +46,7 @@ interface ShareRow {
   expires_at: string;
   revoked_at: string | null;
   created_at: string;
+  token_hash: string | null;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -141,7 +142,8 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       precision TEXT NOT NULL CHECK (precision IN ('exact', 'coarse')),
       expires_at TEXT NOT NULL,
       revoked_at TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      token_hash TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_shares_device_viewer
       ON shares(device_id, viewer_id, expires_at);
@@ -163,6 +165,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       created_at TEXT NOT NULL
     );
   `);
+
+  const shareColumns = db.prepare("PRAGMA table_info(shares)").all() as Array<{ name: string }>;
+  if (!shareColumns.some((c) => c.name === "token_hash")) {
+    db.exec("ALTER TABLE shares ADD COLUMN token_hash TEXT");
+  }
 
   const audit = (deviceId: string | null, eventType: string, actorId: string | null): void => {
     db.prepare(
@@ -409,8 +416,11 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           // The newest share for a viewer governs. Revoking or expiring it
           // must not silently fall back to an older, wider share.
           const latest = shares[0];
+          const shareToken = request.headers["x-share-token"];
           precision =
-            latest && isShareActive(latest.expires_at, latest.revoked_at, now())
+            latest && isShareActive(latest.expires_at, latest.revoked_at, now()) &&
+            typeof shareToken === "string" && latest.token_hash !== null &&
+            apiKeyMatches(shareToken, latest.token_hash)
               ? latest.precision
               : null;
         }
@@ -540,12 +550,13 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           return;
         }
         const id = randomUUID();
+        const shareToken = randomBytes(24).toString("base64url");
         const createdAt = now();
         const expiresAt = new Date(createdAt.getTime() + expiresInMinutes * 60_000);
         db.prepare(
-          `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at)
-           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
-        ).run(id, device.id, viewerId, precision, expiresAt.toISOString(), createdAt.toISOString());
+          `INSERT INTO shares(id, device_id, viewer_id, precision, expires_at, revoked_at, created_at, token_hash)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+        ).run(id, device.id, viewerId, precision, expiresAt.toISOString(), createdAt.toISOString(), hashApiKey(shareToken));
         audit(device.id, "share_created", device.owner_id);
         sendJson(response, 201, {
           id,
@@ -553,6 +564,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
           viewerId,
           precision,
           expiresAt: expiresAt.toISOString(),
+          shareToken,
         });
         return;
       }
@@ -720,7 +732,7 @@ const webUi = `<!doctype html>
     document.querySelector('#viewButton').addEventListener('click', async () => {
       try {
         if (!device) throw new Error('Register a device first');
-        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(viewerId.value)));
+        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(viewerId.value), { headers: lastShare ? { 'x-share-token': lastShare.shareToken } : {} }));
       } catch (error) { show({ error: error.message }); }
     });
     document.querySelector('#revokeButton').addEventListener('click', async () => {

@@ -33,7 +33,7 @@ flowchart LR
 ## Privacy model
 
 1. Device API keys are shown once and stored only as SHA-256 hashes.
-2. Location reads require either the owner key or an active share.
+2. Location reads require either the owner key or an active share capability token, shown once at share creation and stored only as a hash. Knowing a viewer ID alone is not enough.
 3. Coarse shares round coordinates to two decimal places, roughly 1.1 km at the equator.
 4. Shares have explicit expiry times and can be revoked.
 5. Stale location writes are rejected so an old update cannot overwrite a newer one.
@@ -48,7 +48,7 @@ flowchart LR
 | `GET` | `/metrics` | Request, error, update, and read counters |
 | `POST` | `/api/devices` | Register a device and receive its API key |
 | `POST` | `/api/devices/:id/location` | Publish a location with `x-api-key` |
-| `GET` | `/api/devices/:id/location` | Read as owner or with `?viewerId=` and an active share |
+| `GET` | `/api/devices/:id/location` | Read as owner, or as viewer with `?viewerId=` plus the `x-share-token` from share creation |
 | `POST` | `/api/devices/:id/shares` | Create an exact or coarse expiring share |
 | `DELETE` | `/api/devices/:id/shares/:shareId` | Revoke a share |
 
