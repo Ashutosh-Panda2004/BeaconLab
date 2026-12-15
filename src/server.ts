@@ -735,15 +735,20 @@ const webUi = `<!doctype html>
     }
     document.querySelector('#registerButton').addEventListener('click', async () => {
       try {
-        device = await call('/api/devices', { method: 'POST', body: JSON.stringify({ ownerId: ownerId.value, name: deviceName.value }) });
+        device = await call('/api/devices', { method: 'POST', body: JSON.stringify({ ownerId: document.querySelector('#ownerId').value, name: document.querySelector('#deviceName').value }) });
         show({ deviceId: device.id, name: device.name, apiKeyStoredInMemory: true });
       } catch (error) { show({ error: error.message }); }
     });
     document.querySelector('#shareButton').addEventListener('click', async () => {
       try {
         if (!device) throw new Error('Register a device first');
-        await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: Number(latitude.value), longitude: Number(longitude.value), accuracyMeters: 8 }) });
-        const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId: viewerId.value, precision: precision.value, expiresInMinutes: 60 }) });
+        const latText = document.querySelector('#latitude').value;
+        const lngText = document.querySelector('#longitude').value;
+        const lat = Number(latText);
+        const lng = Number(lngText);
+        if (latText.trim() === '' || lngText.trim() === '' || !(lat >= -90 && lat <= 90) || !(lng >= -180 && lng <= 180)) throw new Error('Enter a valid latitude and longitude');
+        await call('/api/devices/' + device.id + '/location', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ latitude: lat, longitude: lng, accuracyMeters: 8 }) });
+        const share = await call('/api/devices/' + device.id + '/shares', { method: 'POST', headers: { 'x-api-key': device.apiKey }, body: JSON.stringify({ viewerId: document.querySelector('#viewerId').value, precision: document.querySelector('#precision').value, expiresInMinutes: 60 }) });
         lastShare = share;
         show(share);
       } catch (error) { show({ error: error.message }); }
@@ -751,7 +756,7 @@ const webUi = `<!doctype html>
     document.querySelector('#viewButton').addEventListener('click', async () => {
       try {
         if (!device) throw new Error('Register a device first');
-        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(viewerId.value), { headers: lastShare ? { 'x-share-token': lastShare.shareToken } : {} }));
+        show(await call('/api/devices/' + device.id + '/location?viewerId=' + encodeURIComponent(document.querySelector('#viewerId').value), { headers: lastShare ? { 'x-share-token': lastShare.shareToken } : {} }));
       } catch (error) { show({ error: error.message }); }
     });
     document.querySelector('#revokeButton').addEventListener('click', async () => {

@@ -24,6 +24,12 @@ export function simulateFixes(options: {
   startTime: Date;
   fault?: GpsFault;
 }): SimulatedFix[] {
+  if (!Number.isInteger(options.count) || options.count < 0 || options.count > 10_000) {
+    throw new RangeError("count must be an integer between 0 and 10000");
+  }
+  if (!Number.isFinite(options.seed)) throw new RangeError("seed must be a finite number");
+  if (!(options.startLatitude >= -90 && options.startLatitude <= 90)) throw new RangeError("startLatitude out of range");
+  if (!(options.startLongitude >= -180 && options.startLongitude <= 180)) throw new RangeError("startLongitude out of range");
   const random = seededRandom(options.seed);
   const fault = options.fault ?? "none";
   const fixes: SimulatedFix[] = [];
@@ -36,6 +42,8 @@ export function simulateFixes(options: {
     if (fault === "jump" && i === Math.floor(options.count / 2)) latitude += 0.05;
     if (fault === "stale") recordedAt = new Date(options.startTime.getTime() - 60_000);
     if (fault === "inaccurate") accuracyMeters = 5000;
+    latitude = Math.min(90, Math.max(-90, latitude));
+    longitude = ((longitude + 540) % 360) - 180;
     fixes.push({ latitude, longitude, accuracyMeters, recordedAt: recordedAt.toISOString() });
   }
   return fixes;
