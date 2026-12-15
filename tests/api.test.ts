@@ -484,3 +484,28 @@ test("wrong methods on known routes return 405 with exact Allow", async () => {
     }
   } finally { await app.close(); }
 });
+
+test("denied traffic cannot evict genuine audit history and actor comes from the credential", async () => {
+  const app = await startTestServer(100_000);
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o1", name: "Phone" }) });
+    const h = { "x-api-key": reg.body.apiKey as string };
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location`, { method: "POST", headers: h, body: JSON.stringify({ latitude: 1, longitude: 2 }) });
+    for (let i = 0; i < 150; i += 1) {
+      await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=attacker${i}`, { headers: { "x-share-token": "wrong" } });
+    }
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/export`, { headers: { "x-api-key": "wrong" } });
+    const own = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/location?viewerId=spoofedViewer`, { headers: h });
+    assert.equal(own.status, 200);
+    const exported = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/export`, { headers: h });
+    const types = exported.body.auditEvents.map((e: any) => e.eventType);
+    assert.ok(types.includes("device_registered"));
+    assert.ok(types.includes("location_updated"));
+    assert.ok(types.includes("owner_auth_denied"));
+    assert.equal(types[0], "data_exported");
+    const read = exported.body.auditEvents.find((e: any) => e.eventType === "location_read");
+    assert.equal(read.actorId, "o1");
+    const denied = exported.body.auditEvents.filter((e: any) => e.eventType.endsWith("_denied"));
+    assert.ok(denied.length <= 100);
+  } finally { await app.close(); }
+});
