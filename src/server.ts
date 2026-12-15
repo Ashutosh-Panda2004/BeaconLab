@@ -167,6 +167,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       actor_id TEXT,
       created_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_audit_device ON audit_events(device_id, id);
   `);
 
   const deviceColumns = db.prepare("PRAGMA table_info(devices)").all() as Array<{ name: string }>;
@@ -238,7 +239,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
 
     const currentTime = now().getTime();
     const probe = url.pathname === "/health" || url.pathname === "/ready";
-    const routeKey = url.pathname.replace(/^\/api\/devices\/[^/]+/, "/api/devices/:id");
+    const knownRoute = /^(\/|\/openapi\.json|\/health|\/ready|\/metrics|\/api\/devices|\/api\/devices\/[^/]+(\/(location(\/history)?|shares(\/[^/]+)?|api-key\/rotate|export|audit|geofence\/evaluate))?)$/.test(url.pathname);
+    const routeKey = knownRoute
+      ? url.pathname.replace(/^\/api\/devices\/[^/]+/, "/api/devices/:id").replace(/\/shares\/[^/]+$/, "/shares/:shareId")
+      : "unmatched";
     const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${routeKey}`;
     const bucket = probe ? undefined : buckets.get(bucketKey);
     if (!probe && (!bucket || bucket.resetAt <= currentTime)) {
@@ -253,7 +257,7 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       if (overflow && overflow.resetAt > currentTime) {
         overflow.count += 1;
         if (overflow.count > rateLimit) {
-          sendJson(response, 429, { error: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil((overflow.resetAt - currentTime) / 1000))) });
+          sendJson(response, 429, { error: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil((overflow.resetAt - currentTime) / 1000))), "x-ratelimit-limit": String(rateLimit), "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(overflow.resetAt / 1000)) });
           return;
         }
       } else {
@@ -725,6 +729,18 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     }
   });
 
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxConnections = 1000;
+  server.maxHeadersCount = 100;
+  server.on("clientError", (_error, socket) => {
+    if (socket.writable) {
+      socket.end("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{\"error\":\"invalid_request\"}");
+    } else {
+      socket.destroy();
+    }
+  });
   return { server, db };
 }
 
