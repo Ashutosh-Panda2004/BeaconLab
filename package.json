@@ -6,7 +6,7 @@
         "typescript": "^5.9.0"
     },
     "engines": {
-        "node": ">=22"
+        "node": ">=22.13"
     },
     "name": "beaconlab",
     "private": true,
@@ -15,7 +15,7 @@
         "check": "npm run build && npm test",
         "dev": "npm run build && npm start",
         "load:smoke": "node scripts/load-smoke.mjs",
-        "start": "node dist/src/server.js",
+        "start": "node --env-file-if-exists=.env dist/src/server.js",
         "test": "npm run build && node --test dist/tests/unit.test.js dist/tests/api.test.js",
         "test:all": "npm test && npm run test:e2e",
         "test:api": "npm run build && node --test dist/tests/api.test.js",

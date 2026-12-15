@@ -18,6 +18,8 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -31,6 +33,12 @@ spec:
               value: "3000"
             - name: DB_PATH
               value: /data/beaconlab.db
+            - name: METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: beaconlab-secrets
+                  key: metrics-token
+                  optional: true
           resources:
             requests:
               cpu: 100m

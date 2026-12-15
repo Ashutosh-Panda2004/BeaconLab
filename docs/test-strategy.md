@@ -25,9 +25,9 @@ Time is injected into the server. Expiry tests advance the clock directly instea
 
 ### Browser tests
 
-Playwright tests use roles and labels rather than CSS selectors. The main flow registers a device, publishes a location, creates a coarse share, and reads the shared location. A second test covers the missing-device error state.
+Playwright tests use roles and labels rather than CSS selectors. The main flow registers a device, publishes a location, creates a coarse share, and reads the shared location. A second test covers the viewer entry and viewer validation states.
 
-On failure, Playwright retains a trace, screenshot, and video. CI also publishes JUnit results and an HTML report.
+On failure, Playwright retains a trace, screenshot, and video. Jenkins archives JUnit results and the HTML report; GitHub Actions uploads Playwright diagnostics on failure.
 
 ### Load smoke test
 
