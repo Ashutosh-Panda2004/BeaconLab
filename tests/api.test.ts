@@ -615,3 +615,36 @@ test("duplicate keys, format characters and lenient pagination are rejected", as
     assert.equal(emptyText.status, 415);
   } finally { await app.close(); }
 });
+
+test("share list shows which share is effective for each viewer", async () => {
+  const app = await startTestServer();
+  try {
+    const reg = await jsonRequest(app.baseUrl, "/api/devices", { method: "POST", body: JSON.stringify({ ownerId: "o", name: "P" }) });
+    const h = { "x-api-key": reg.body.apiKey };
+    const exact = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "exact", expiresInMinutes: 60 }) });
+    // Same injected timestamp: the later creation still governs.
+    const coarse = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "v", precision: "coarse", expiresInMinutes: 30 }) });
+    const other = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { method: "POST", headers: h, body: JSON.stringify({ viewerId: "w", precision: "exact", expiresInMinutes: 60 }) });
+
+    let list = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { headers: h });
+    const byId = (id: string) => list.body.shares.find((s: any) => s.id === id);
+    assert.equal(byId(coarse.body.id).effective, true);
+    assert.equal(byId(coarse.body.id).precision, "coarse");
+    assert.equal(byId(exact.body.id).effective, false);
+    assert.equal(byId(other.body.id).effective, true);
+
+    // Revoking the effective share leaves the viewer with nothing. The
+    // older exact share must not become effective again.
+    await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares/${coarse.body.id}`, { method: "DELETE", headers: h });
+    list = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { headers: h });
+    assert.equal(byId(coarse.body.id).effective, false);
+    assert.equal(byId(exact.body.id).effective, false);
+    assert.equal(byId(other.body.id).effective, true);
+
+    // An expired share is never effective.
+    app.advanceMinutes(61);
+    list = await jsonRequest(app.baseUrl, `/api/devices/${reg.body.id}/shares`, { headers: h });
+    assert.equal(byId(other.body.id).effective, false);
+    assert.equal(byId(other.body.id).active, false);
+  } finally { await app.close(); }
+});
