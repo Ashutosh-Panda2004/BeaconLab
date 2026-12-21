@@ -35,7 +35,7 @@ flowchart LR
 1. Device API keys are shown once and stored only as SHA-256 hashes.
 2. Location reads require either the owner key or an active share capability token, shown once at share creation and stored only as a hash. Knowing a viewer ID alone is not enough.
 3. Coarse shares round coordinates to two decimal places, roughly 1.1 km at the equator.
-4. Shares have explicit expiry times and can be revoked.
+4. Shares have explicit expiry times and can be revoked. Share precedence is per viewer: the newest share for a viewer governs, and creating one supersedes (revokes) that viewer's earlier shares. Revoking or expiring the governing share leaves the viewer with no access; an older exact or coarse share never becomes effective again, so revocation cannot silently increase a viewer's precision. `GET /api/devices/:id/shares` marks the governing share per viewer with `effective: true`, so the owner can see the effective precision for each viewer before revoking anything.
 5. Stale location writes are rejected so an old update cannot overwrite a newer one. The one exception: a current fix may replace a future-dated fix, so a corrected device clock is not locked out.
 6. Registration, updates, reads, denied reads, share creation, and revocation are audited.
 

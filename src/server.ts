@@ -714,11 +714,23 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
         if (!device) { sendJson(response, 401, { error: "invalid_api_key" }); return; }
         if (!isOwner(request, device)) { audit(device.id, "owner_auth_denied", null); sendJson(response, 401, { error: "invalid_api_key" }); return; }
         const rows = db.prepare("SELECT * FROM shares WHERE device_id = ? ORDER BY created_at DESC, rowid DESC").all(device.id) as unknown as ShareRow[];
-        sendJson(response, 200, { shares: rows.map((share) => ({
-          id: share.id, viewerId: share.viewer_id, precision: share.precision,
-          expiresAt: share.expires_at, revokedAt: share.revoked_at, createdAt: share.created_at,
-          active: isShareActive(share.expires_at, share.revoked_at, now()),
-        })) });
+        // The newest share for a viewer governs access, so the first row
+        // seen per viewer is the only one that can be effective. Revoking
+        // or expiring it leaves the viewer with nothing; an older share
+        // never becomes effective again. The flag lets the owner see the
+        // effective precision per viewer before revoking anything.
+        const governing = new Set<string>();
+        sendJson(response, 200, { shares: rows.map((share) => {
+          const isGoverning = !governing.has(share.viewer_id);
+          governing.add(share.viewer_id);
+          const active = isShareActive(share.expires_at, share.revoked_at, now());
+          return {
+            id: share.id, viewerId: share.viewer_id, precision: share.precision,
+            expiresAt: share.expires_at, revokedAt: share.revoked_at, createdAt: share.created_at,
+            active,
+            effective: isGoverning && active,
+          };
+        }) });
         return;
       }
 
@@ -914,7 +926,7 @@ const openApiDocument = {
     },
     "/api/devices/{id}/location/history": { get: { summary: "Owner location history", parameters: [idParam, ...limitParams], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } } },
     "/api/devices/{id}/shares": {
-      get: { summary: "List shares", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
+      get: { summary: "List shares. effective marks the one share per viewer that currently governs access.", parameters: [idParam], security: ownerSecurity, responses: { "200": ok, "401": unauthorized } },
       post: { summary: "Create a share. Supersedes earlier shares for the same viewer.", parameters: [idParam], security: ownerSecurity, requestBody: bodyOf({ viewerId: { type: "string" }, precision: { type: "string", enum: ["exact", "coarse"] }, expiresInMinutes: { type: "integer", minimum: 1, maximum: 10080 } }, ["viewerId"]), responses: { "201": ok, "400": badRequest, "401": unauthorized, "409": jsonResponse("Too many active shares") } },
     },
     "/api/devices/{id}/shares/{shareId}": { delete: { summary: "Revoke a share", parameters: [idParam, { name: "shareId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], security: ownerSecurity, responses: { "200": ok, "401": unauthorized, "404": jsonResponse("Share not found") } } },
@@ -1120,7 +1132,7 @@ const webUi = `<!doctype html>
       const sorted = [...data.shares].sort((a, b) => Number(b.active) - Number(a.active));
       for (const share of sorted.slice(0, 50)) {
         const row = document.createElement('p');
-        row.textContent = share.viewerId + ' - ' + share.precision + ' - ' + (share.active ? 'active' : 'inactive') + ' - expires ' + share.expiresAt + ' ';
+        row.textContent = share.viewerId + ' - ' + share.precision + ' - ' + (share.effective ? 'effective now' : share.active ? 'active but not effective' : 'inactive') + ' - expires ' + share.expiresAt + ' ';
         if (share.active) {
           const button = document.createElement('button');
           button.type = 'button';
