@@ -29,6 +29,36 @@ test("coarse precision rounds coordinates and normalizes negative zero", () => {
   });
 });
 
+test("coarse precision behaves at rounding boundaries", () => {
+  // Either side of a halfway boundary, a few metres apart on the ground,
+  // rounds to grid points a full step apart.
+  assert.equal(coarseCoordinate(12.9749), 12.97);
+  assert.equal(coarseCoordinate(12.975), 12.98);
+  // Halfway values round toward positive infinity, not away from zero.
+  assert.equal(coarseCoordinate(0.005), 0.01);
+  assert.equal(coarseCoordinate(-0.005), 0);
+  assert.equal(coarseCoordinate(-0.0051), -0.01);
+  // Equator and prime meridian crossings stay on the zero grid line.
+  assert.deepEqual(applyPrecision(-0.0049, -0.0049, "coarse"), {
+    latitude: 0,
+    longitude: 0,
+  });
+  // High latitudes round onto the pole, where longitude has no meaning.
+  assert.deepEqual(applyPrecision(89.999, 45.123, "coarse"), {
+    latitude: 90,
+    longitude: 45.12,
+  });
+  assert.deepEqual(applyPrecision(-89.999, 45.123, "coarse"), {
+    latitude: -90,
+    longitude: 45.12,
+  });
+  // The antimeridian is one meridian written with opposite signs.
+  assert.equal(coarseCoordinate(179.999), 180);
+  assert.equal(coarseCoordinate(-179.999), -180);
+  assert.equal(coarseCoordinate(180), 180);
+  assert.equal(coarseCoordinate(-180), -180);
+});
+
 test("API keys are hashed and compared safely", () => {
   const hash = hashApiKey("secret-key");
   assert.notEqual(hash, "secret-key");
