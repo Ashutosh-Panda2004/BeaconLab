@@ -648,3 +648,33 @@ test("share list shows which share is effective for each viewer", async () => {
     assert.equal(byId(other.body.id).active, false);
   } finally { await app.close(); }
 });
+
+test("changing device ids in the path does not reset the rate limit", async () => {
+  const app = await startTestServer(2);
+  try {
+    assert.notEqual((await fetch(`${app.baseUrl}/api/devices/aaa/location`)).status, 429);
+    assert.notEqual((await fetch(`${app.baseUrl}/api/devices/bbb/location`)).status, 429);
+    assert.equal((await fetch(`${app.baseUrl}/api/devices/ccc/location`)).status, 429);
+  } finally { await app.close(); }
+});
+
+test("registration is limited more strictly than normal requests", async () => {
+  const app = await startTestServer();
+  try {
+    let lastStatus = 0;
+    let lastLimit: string | null = null;
+    for (let i = 0; i < 21; i += 1) {
+      const response = await fetch(`${app.baseUrl}/api/devices`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: `owner-${i}`, name: "Phone" }),
+      });
+      lastStatus = response.status;
+      lastLimit = response.headers.get("x-ratelimit-limit");
+      await response.text();
+      if (i < 20) assert.equal(lastStatus, 201);
+    }
+    assert.equal(lastStatus, 429);
+    assert.equal(lastLimit, "20");
+  } finally { await app.close(); }
+});
