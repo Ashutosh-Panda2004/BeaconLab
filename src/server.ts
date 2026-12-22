@@ -16,6 +16,7 @@ import {
   parseLocationInput,
   type Precision,
 } from "./domain.js";
+import { createRateLimiter } from "./rate-limit.js";
 
 export interface BeaconLabOptions {
   dbPath?: string;
@@ -174,7 +175,10 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
     }
   }
   const rateLimit = options.rateLimitPerMinute ?? 300;
-  const buckets = new Map<string, { count: number; resetAt: number }>();
+  // Registration creates state and a credential, so it gets a stricter
+  // cap than normal reads and writes.
+  const registrationLimit = Math.min(rateLimit, 20);
+  const limiter = createRateLimiter();
   const metrics = { requests: 0, errors: 0, locationUpdates: 0, locationReads: 0 };
 
   db.exec(`
@@ -347,34 +351,15 @@ export function createBeaconLabServer(options: BeaconLabOptions = {}): {
       ? url.pathname.replace(/^\/api\/devices\/[^/]+/, "/api/devices/:id").replace(/\/shares\/[^/]+$/, "/shares/:shareId")
       : "unmatched";
     const bucketKey = `${request.socket.remoteAddress ?? "unknown"}:${routeKey}`;
-    const bucket = probe ? undefined : buckets.get(bucketKey);
-    if (!probe && (!bucket || bucket.resetAt <= currentTime)) {
-      if (buckets.size >= 10_000) {
-        for (const [key, value] of buckets) if (value.resetAt <= currentTime) buckets.delete(key);
-        // Never evict an active bucket to make room; that would let a
-        // caller flush their own limit. New callers share an overflow
-        // bucket until space frees up.
-      }
-      const effectiveKey = buckets.size >= 10_000 ? "overflow" : bucketKey;
-      const overflow = buckets.get(effectiveKey);
-      if (overflow && overflow.resetAt > currentTime) {
-        overflow.count += 1;
-        if (overflow.count > rateLimit) {
-          sendJson(response, 429, { error: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil((overflow.resetAt - currentTime) / 1000))), "x-ratelimit-limit": String(rateLimit), "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(overflow.resetAt / 1000)) });
-          return;
-        }
-      } else {
-        buckets.set(effectiveKey, { count: 1, resetAt: currentTime + 60_000 });
-      }
-    } else if (bucket) {
-      bucket.count += 1;
-      if (bucket.count > rateLimit) {
-        const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000));
+    if (!probe) {
+      const limit = method === "POST" && url.pathname === "/api/devices" ? registrationLimit : rateLimit;
+      const decision = limiter.check(bucketKey, limit, currentTime);
+      if (!decision.allowed) {
         sendJson(response, 429, { error: "rate_limited" }, {
-          "retry-after": String(retryAfter),
-          "x-ratelimit-limit": String(rateLimit),
+          "retry-after": String(Math.max(1, Math.ceil((decision.resetAt - currentTime) / 1000))),
+          "x-ratelimit-limit": String(decision.limit),
           "x-ratelimit-remaining": "0",
-          "x-ratelimit-reset": String(Math.ceil(bucket.resetAt / 1000)),
+          "x-ratelimit-reset": String(Math.ceil(decision.resetAt / 1000)),
         });
         return;
       }

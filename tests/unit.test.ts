@@ -13,6 +13,7 @@ import {
   parseLocationInput,
 } from "../src/domain.js";
 import { simulateFixes } from "../src/simulator.js";
+import { createRateLimiter } from "../src/rate-limit.js";
 
 const now = new Date("2026-12-11T00:00:00.000Z");
 
@@ -138,4 +139,38 @@ test("gps simulator validates inputs and keeps coordinates in range", () => {
     assert.ok(fix.latitude >= -90 && fix.latitude <= 90);
     assert.ok(fix.longitude >= -180 && fix.longitude <= 180);
   }
+});
+
+
+test("rate limiter removes expired buckets instead of keeping them", () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, maxBuckets: 10 });
+  assert.equal(limiter.check("a", 5, 0).allowed, true);
+  assert.equal(limiter.check("b", 5, 0).allowed, true);
+  assert.equal(limiter.size(), 2);
+  // Both buckets expired a minute ago; the next check sweeps them.
+  assert.equal(limiter.check("c", 5, 121_000).allowed, true);
+  assert.equal(limiter.size(), 1);
+});
+
+test("rate limiter memory stays bounded and new callers share overflow", () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, maxBuckets: 3 });
+  assert.equal(limiter.check("a", 1, 0).allowed, true);
+  assert.equal(limiter.check("b", 1, 0).allowed, true);
+  assert.equal(limiter.check("c", 1, 0).allowed, true);
+  // The table is full, so a fourth caller lands in the shared overflow
+  // bucket and is limited there instead of growing the table.
+  assert.equal(limiter.check("d", 1, 0).allowed, false);
+  for (let i = 0; i < 100; i += 1) limiter.check(`caller-${i}`, 1, 0);
+  assert.ok(limiter.size() <= 3);
+  // Existing buckets are never evicted to make room.
+  assert.equal(limiter.check("a", 1, 0).allowed, false);
+});
+
+test("rate limiter window resets after expiry", () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, maxBuckets: 10 });
+  assert.equal(limiter.check("a", 1, 0).allowed, true);
+  const denied = limiter.check("a", 1, 1_000);
+  assert.equal(denied.allowed, false);
+  assert.equal(denied.resetAt, 60_000);
+  assert.equal(limiter.check("a", 1, 60_000).allowed, true);
 });
